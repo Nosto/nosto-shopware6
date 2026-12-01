@@ -1,82 +1,33 @@
 {% sw_extends '@Storefront/storefront/component/product/listing.html.twig' %}
 
-{% block element_product_listing_wrapper_content %}
-    <div class="cms-element-product-listing">
-        {% if searchResult.total > 0 %}
-            {% block element_product_listing_pagination_nav_actions %}
-                {{ parent() }}
-            {% endblock %}
-        {% endif %}
+{% block element_product_listing_row %}
+    {{ parent() }}
 
-        {% block element_product_listing_row %}
-            {% set currentUrl = app.request.uri %}
-            {% set isSearchPage = 'search' in currentUrl %}
-            {% set ariaLiveText %}{% apply spaceless %}
-                {% if searchResult.total > searchResult.limit %}
-                    {{ 'listing.filterPanelAriaLivePaginated'|trans({'%count%': searchResult.entities.elements|length, '%total%': searchResult.total})|sw_sanitize }}
-                {% else %}
-                    {{ 'listing.filterPanelAriaLive'|trans({'%count%': searchResult.total})|sw_sanitize }}
-                {% endif %}
-            {% endapply %}{% endset %}
+    {# A page beyond the last one has no products, and Shopware shows no pagination then. Keep a way back if there are several. #}
+    {% set nostoPagination = searchResult.criteria.extensions.nostoPagination %}
+    {% if context.context.extensions.nostoService.enabled and searchResult.total == 0 and nostoPagination.limit > 0 %}
+        {% set lastPage = (nostoPagination.total / nostoPagination.limit)|round(0, 'ceil') %}
+        {% sw_include '@Storefront/storefront/component/pagination.html.twig' with {
+            entities: searchResult,
+            currentPage: lastPage,
+            totalPages: lastPage,
+            paginationLocation: 'bottom',
+        } %}
+    {% endif %}
+{% endblock %}
 
-            <div class="row cms-listing-row js-listing-wrapper"
-                 data-aria-live-text="{{ ariaLiveText }}"
-                    {% if searchResult.total > 0 %} role="list"{% endif %}>
-
-                {% if searchResult.total > 0 %}
-                    {% block element_product_listing_col %}
-                        {% if not context.context.extensions.nostoService.enabled %}
-                            {{ parent() }}
-                        {% else %}
-                            {% for product in searchResult %}
-
-                                <div hidden data-nosto-analytics="true"></div>
-                                <div class="cms-listing-col {{ listingColumns }}"
-                                     role="listitem"
-                                     data-source="{{ isSearchPage ? 'search' : 'category' }}"
-                                     product-number="{{ product.productNumber }}"
-                                     product-id="{{ product.id }}"
-                                     category-id="{{ app.request.get('navigationId') }}"
-                                     nosto-analytics="true"
-                                >
-                                    {% block element_product_listing_box %}
-                                        {% sw_include '@Storefront/storefront/component/product/card/box.html.twig' with {
-                                            layout: boxLayout,
-                                            displayMode: displayMode
-                                        } %}
-                                    {% endblock %}
-                                </div>
-                            {% endfor %}
-                        {% endif %}
-                    {% endblock %}
-                {% else %}
-                    {% block element_product_listing_col_empty %}
-                        <div class="cms-listing-col col-12">
-                            {% block element_product_listing_col_empty_alert %}
-                                {% sw_include '@Storefront/storefront/utilities/alert.html.twig' with {
-                                    type: 'info',
-                                    content: 'listing.emptyResultMessage'|trans|sw_sanitize
-                                } %}
-                            {% endblock %}
-                        </div>
-                    {% endblock %}
-                {% endif %}
-            </div>
-
-            {% if not (searchResult.criteria.extensions.nostoPagination) %}
-                {% set paginationTotal = searchResult.total %}
-                {% set paginationLimit = searchResult.limit %}
-            {% else %}
-                {% set paginationTotal = searchResult.criteria.extensions.nostoPagination.total %}
-                {% set paginationLimit = searchResult.criteria.extensions.nostoPagination.limit %}
-            {% endif %}
-
-            {% set totalPages = paginationLimit > 0 ? (paginationTotal / paginationLimit)|round(0, 'ceil') : 0 %}
-            {% if totalPages > 1 %}
-                {% block element_product_listing_pagination_nav_bottom %}
-                    {{ parent() }}
-                {% endblock %}
-            {% endif %}
-        {% endblock %}
-    </div>
+{# The wrapper only carries the data for click tracking. "display: contents" keeps it out of the layout. #}
+{% block element_product_listing_box %}
+    {% if not context.context.extensions.nostoService.enabled %}
+        {{ parent() }}
+    {% else %}
+        <div style="display: contents"
+             data-source="{{ '.search.' in app.request.attributes.get('_route') ? 'search' : 'category' }}"
+             product-number="{{ product.productNumber }}"
+             product-id="{{ product.id }}"
+             category-id="{{ app.request.get('navigationId') }}"
+             nosto-analytics="true">
+            {{ parent() }}
+        </div>
+    {% endif %}
 {% endblock %}

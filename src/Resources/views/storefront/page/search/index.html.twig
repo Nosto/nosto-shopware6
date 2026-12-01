@@ -1,21 +1,11 @@
 {% sw_extends '@Storefront/storefront/page/search/index.html.twig' %}
 
 {% block page_search_headline_text %}
-    <div class="nosto_result_id" style="display:none">
-        {{ page.listing.extensions["nosto_result_id"] }}
-    </div>
-    <div class="nosto_search_type" style="display:none">
-        {{ page.listing.extensions["nosto_search_type"] }}
-    </div>
-    <div class="nosto_search_type_reason" style="display:none">
-        {{ page.listing.extensions["nosto_search_type_reason"] }}
-    </div>
     {% if not context.context.extensions.nostoService.enabled %}
         {{ parent() }}
     {% else %}
-        {% set hits = page.searchResult.criteria.extensions.nostoPagination.total
-            ? page.searchResult.criteria.extensions.nostoPagination.total
-            : page.listing.criteria.extensions.nostoPagination.total %}
+        {# The listing is empty beyond the last page, Nosto's total is still known then #}
+        {% set hits = page.listing.total ?: page.listing.criteria.extensions.nostoPagination.total %}
         {% if hits %}
             {{ "search.headlineText"|trans({
                 '%count%': hits,

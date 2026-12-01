@@ -263,14 +263,6 @@
                       id="Nosto\NostoIntegration\Decorator\Storefront\Framework\Cookie\NostoCookieProvider.inner"/>
             <argument type="service" id="Nosto\NostoIntegration\Model\ConfigProvider"/>
         </service>
-
-        <service
-                id="Nosto\NostoIntegration\Decorator\Storefront\Theme\Twig\ThemeInheritanceBuilderDecorator"
-                decorates="Shopware\Storefront\Theme\Twig\ThemeInheritanceBuilderInterface"
-        >
-            <argument type="service"
-                      id="Nosto\NostoIntegration\Decorator\Storefront\Theme\Twig\ThemeInheritanceBuilderDecorator.inner"/>
-        </service>
         <!-- /Decorators -->
 
         <!-- Entity Definitions -->

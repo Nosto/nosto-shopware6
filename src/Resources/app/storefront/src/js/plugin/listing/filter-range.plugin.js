@@ -2,6 +2,7 @@ import deepmerge from 'deepmerge';
 import DomAccess from 'src/helper/dom-access.helper';
 import FilterRange from 'src/plugin/listing/filter-range.plugin';
 import resetInfiniteScrollingState from '../../helper/infinite-scrolling-compat.helper';
+import { escapeHtml, escapeSanitizedHtml } from '../../helper/escape-html.helper';
 
 export default class NostoFilterSliderRange extends FilterRange {
     static options = deepmerge(FilterRange.options, {
@@ -139,10 +140,20 @@ export default class NostoFilterSliderRange extends FilterRange {
      * @public
      */
     getLabels() {
-        if (!this.options.shouldExtend) {
-            return super.getLabels();
-        }
+        // Themes can replace the block that sets shouldExtend, Shopware's labels need escaping as well
+        const labels = this.options.shouldExtend ? this._getSliderLabels() : super.getLabels();
 
+        return labels.map(({ label, id }) => ({
+            label: escapeSanitizedHtml(label),
+            id: escapeHtml(id),
+        }));
+    }
+
+    /**
+     * @return {Array}
+     * @private
+     */
+    _getSliderLabels() {
         let labels = [];
 
         if (this._inputMin.value.length || this._inputMax.value.length) {
