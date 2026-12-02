@@ -135,7 +135,7 @@ class ThemeTemplateOverrideTest extends TestCase
     {
         $html = $this->render(self::LISTING, $this->listingContext());
 
-        self::assertStringContainsString('role="list"', $html);
+        self::assertStringContainsString('cms-listing-row js-listing-wrapper', $html);
         self::assertStringContainsString('product-id="product-1"', $html);
         self::assertStringContainsString('product-number="SW1"', $html);
         self::assertStringContainsString('data-source="search"', $html);
@@ -201,9 +201,9 @@ class ThemeTemplateOverrideTest extends TestCase
 
         $html = $this->render(self::LISTING, $context);
 
-        self::assertStringContainsString('listing-pagination"', $html);
-        self::assertStringContainsString('listing-pagination-bottom', $html);
+        self::assertSame(2, substr_count($html, 'class="pagination-nav'));
         self::assertStringContainsString('id="p3"', $html);
+        self::assertStringContainsString('id="p3-bottom"', $html);
         self::assertStringNotContainsString('id="p4', $html);
     }
 
