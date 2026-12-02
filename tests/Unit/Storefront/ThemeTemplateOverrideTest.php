@@ -17,6 +17,7 @@ use Nosto\NostoIntegration\Twig\Extension\NostoExtension;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use ReflectionClass;
+use ReflectionNamedType;
 use Shopware\Core\Content\Product\ProductCollection;
 use Shopware\Core\Content\Product\ProductEntity;
 use Shopware\Core\Content\Product\SalesChannel\Listing\ProductListingResult;
@@ -36,6 +37,8 @@ use Shopware\Core\Framework\DataAbstractionLayer\Search\EntitySearchResult;
 use Shopware\Core\System\SalesChannel\SalesChannelContext;
 use Shopware\Storefront\Framework\Twig\IconExtension;
 use Shopware\Storefront\Storefront;
+use Shopware\Storefront\Theme\StorefrontPluginConfiguration\StorefrontPluginConfiguration;
+use Shopware\Storefront\Theme\StorefrontPluginConfiguration\StorefrontPluginConfigurationCollection;
 use Shopware\Storefront\Theme\ThemeRuntimeConfig;
 use Shopware\Storefront\Theme\ThemeRuntimeConfigService;
 use Shopware\Storefront\Theme\Twig\ThemeInheritanceBuilder;
@@ -714,6 +717,7 @@ class ThemeTemplateOverrideTest extends TestCase
         ));
         $twig->addFilter(new TwigFilter('sw_sanitize', static fn (string $html): string => $html));
         $twig->addFunction(new TwigFunction('config', static fn (): bool => false));
+        $twig->addFunction(new TwigFunction('feature', static fn (): bool => false));
 
         $twig->addExtension((new ReflectionClass(NostoExtension::class))->newInstanceWithoutConstructor());
 
@@ -726,17 +730,6 @@ class ThemeTemplateOverrideTest extends TestCase
      */
     private function buildHierarchy(?array $views, string $appVersion = '9.12.0'): array
     {
-        $config = null;
-        if ($views !== null) {
-            $reflection = new ReflectionClass(ThemeRuntimeConfig::class);
-            $config = $reflection->newInstanceWithoutConstructor();
-            $reflection->getProperty('viewInheritance')->setValue($config, $views);
-        }
-
-        $themes = $this->createMock(ThemeRuntimeConfigService::class);
-        $themes->method('getRuntimeConfigByName')->willReturn($config);
-        $themes->method('getActiveThemeNames')->willReturn(['TestTheme', 'ParentTheme', 'Storefront']);
-
         $plugin = (new ReflectionClass(NostoIntegration::class))->newInstanceWithoutConstructor();
 
         // Shopware passes the version of an app instead of its priority
@@ -744,7 +737,7 @@ class ThemeTemplateOverrideTest extends TestCase
             'ParentTheme' => 0,
         ] : [];
 
-        return (new ThemeInheritanceBuilder($themes))->build($parent + [
+        return $this->createInheritanceBuilder($views)->build($parent + [
             'TestTheme' => 0,
             'SomeApp' => $appVersion,
             'OtherApp' => '2.0.0',
@@ -755,6 +748,57 @@ class ThemeTemplateOverrideTest extends TestCase
             'TestTheme' => true,
             'Storefront' => true,
         ]);
+    }
+
+    /**
+     * Newer Shopware versions build the theme inheritance from ThemeRuntimeConfigService,
+     * older ones from the storefront plugin registry. Mock whichever the installed version needs.
+     *
+     * @param list<string>|null $views
+     */
+    private function createInheritanceBuilder(?array $views): ThemeInheritanceBuilder
+    {
+        $type = (new ReflectionClass(ThemeInheritanceBuilder::class))
+            ->getConstructor()
+            ?->getParameters()[0]
+            ->getType();
+        self::assertInstanceOf(ReflectionNamedType::class, $type);
+        /** @var class-string $source */
+        $source = $type->getName();
+        $themeNames = ['TestTheme', 'ParentTheme', 'Storefront'];
+
+        if ($source === ThemeRuntimeConfigService::class) {
+            $config = null;
+            if ($views !== null) {
+                $reflection = new ReflectionClass(ThemeRuntimeConfig::class);
+                $config = $reflection->newInstanceWithoutConstructor();
+                $reflection->getProperty('viewInheritance')->setValue($config, $views);
+            }
+
+            $themes = $this->createMock(ThemeRuntimeConfigService::class);
+            $themes->method('getRuntimeConfigByName')->willReturn($config);
+            $themes->method('getActiveThemeNames')->willReturn($themeNames);
+
+            return new ThemeInheritanceBuilder($themes);
+        }
+
+        $configurations = new StorefrontPluginConfigurationCollection();
+        foreach ($themeNames as $name) {
+            $configuration = new StorefrontPluginConfiguration($name);
+            $configuration->setIsTheme(true);
+            if ($name === 'TestTheme' && $views !== null) {
+                $configuration->setViewInheritance($views);
+            }
+            $configurations->add($configuration);
+        }
+
+        $registry = $this->createMock($source);
+        $registry->method('getConfigurations')->willReturn($configurations);
+        if (method_exists($source, 'getByTechnicalName')) {
+            $registry->method('getByTechnicalName')->willReturnCallback($configurations->getByTechnicalName(...));
+        }
+
+        return new ThemeInheritanceBuilder($registry);
     }
 
     /**
