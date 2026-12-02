@@ -247,8 +247,10 @@ class ThemeTemplateOverrideTest extends TestCase
 
         self::assertStringContainsString('listing.emptyResultMessage', $html);
         self::assertSame(1, substr_count($html, '<nav'));
-        self::assertStringContainsString('data-page="3"', $html);
-        self::assertStringNotContainsString('data-page="4"', $html);
+        self::assertMatchesRegularExpression('/page-item active"[^>]*>\s*<a [^>]*data-page="3"/', $html);
+        self::assertMatchesRegularExpression('/page-last[^>]*>\s*<a [^>]*data-page="3"/', $html);
+        // The Shopware 6.7.0 release candidates point the disabled next link at the page after the last one, so check the page links only
+        self::assertStringNotContainsString('data-focus-id="4"', $html);
         self::assertStringNotContainsString('data-page="9', $html);
     }
 
