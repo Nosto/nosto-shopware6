@@ -6,4 +6,9 @@
         <div class="nosto_search_term" style="display:none" translate="no">{{ searchTerm }}</div>
     {% endif %}
 
+    {# Read by the storefront analytics script #}
+    <div class="nosto_result_id" style="display:none">{{ page.listing.extensions["nosto_result_id"] }}</div>
+    <div class="nosto_search_type" style="display:none">{{ page.listing.extensions["nosto_search_type"] }}</div>
+    <div class="nosto_search_type_reason" style="display:none">{{ page.listing.extensions["nosto_search_type_reason"] }}</div>
+
 {% endblock %}

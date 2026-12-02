@@ -223,6 +223,19 @@ class NostoIntegration extends Plugin
         $configLoader->load($confDir . '/{packages}/*.yaml', 'glob');
     }
 
+    /**
+     * Keeps Nosto's templates ahead of other plugins and apps, but below the active theme.
+     *
+     * With an active theme, Shopware gives a higher number precedence (without one it is the other way
+     * round). It also sorts this number together with the version strings of apps. 9999 comes before usual
+     * versions such as "2.0.0", but after plugins with a higher number and versions such as "v1.0" or
+     * "20250101".
+     */
+    public function getTemplatePriority(): int
+    {
+        return 9999;
+    }
+
     public function executeComposerCommands(): bool
     {
         return true;
