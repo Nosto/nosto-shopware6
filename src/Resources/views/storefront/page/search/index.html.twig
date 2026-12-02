@@ -1,18 +1,12 @@
 {% sw_extends '@Storefront/storefront/page/search/index.html.twig' %}
 
 {% block page_search_headline_text %}
-    {% if not context.context.extensions.nostoService.enabled %}
-        {{ parent() }}
+    {% if context.context.extensions.nostoService.enabled and page.listing.total %}
+        {{ "search.headlineText"|trans({
+            '%count%': page.listing.total,
+            '%searchTerm%': page.searchTerm,
+        }) }}
     {% else %}
-        {# The listing is empty beyond the last page, Nosto's total is still known then #}
-        {% set hits = page.listing.total ?: page.listing.criteria.extensions.nostoPagination.total %}
-        {% if hits %}
-            {{ "search.headlineText"|trans({
-                '%count%': hits,
-                '%searchTerm%': page.searchTerm,
-            }) }}
-        {% else %}
-            {{ parent() }}
-        {% endif %}
+        {{ parent() }}
     {% endif %}
 {% endblock %}

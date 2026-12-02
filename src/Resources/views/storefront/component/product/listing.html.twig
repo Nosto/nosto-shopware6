@@ -1,21 +1,5 @@
 {% sw_extends '@Storefront/storefront/component/product/listing.html.twig' %}
 
-{% block element_product_listing_row %}
-    {{ parent() }}
-
-    {# A page beyond the last one has no products, and Shopware shows no pagination then. Keep a way back if there are several. #}
-    {% set nostoPagination = searchResult.criteria.extensions.nostoPagination %}
-    {% if context.context.extensions.nostoService.enabled and searchResult.total == 0 and nostoPagination.limit > 0 %}
-        {% set lastPage = (nostoPagination.total / nostoPagination.limit)|round(0, 'ceil') %}
-        {% sw_include '@Storefront/storefront/component/pagination.html.twig' with {
-            entities: searchResult,
-            currentPage: lastPage,
-            totalPages: lastPage,
-            paginationLocation: 'bottom',
-        } %}
-    {% endif %}
-{% endblock %}
-
 {# The wrapper only carries the data for click tracking. "display: contents" keeps it out of the layout. #}
 {% block element_product_listing_box %}
     {% if not context.context.extensions.nostoService.enabled %}

@@ -211,7 +211,6 @@ All paths are relative to `Resources/views/storefront`.
 | `layout/meta.html.twig`                              | `layout_head_javascript_router`                                                                 | Adds routes after `parent()`                                                      |
 | `layout/header/actions/cart-widget.html.twig`        | `layout_header_actions_cart_widget`                                                             | Adds cart and customer tagging after `parent()`                                   |
 | `component/product/listing.html.twig`                | `element_product_listing_box`                                                                   | Wraps `parent()` in an element with click tracking data                           |
-| `component/product/listing.html.twig`                | `element_product_listing_row`                                                                   | Adds the pagination after `parent()` beyond the last of several pages             |
 | `component/listing/filter/filter-range.html.twig`    | `component_filter_range`, `component_filter_range_container`                                    | Adds slider options and the slider element around `parent()`                      |
 | `page/search/index.html.twig`                        | `page_search_headline_text`                                                                     | Replaces the headline text when Nosto returned results                            |
 | `element/cms-element-sidebar-filter.html.twig`       | `element_sidebar_filter`                                                                        | Shows the filters although Nosto results have no Shopware aggregations            |
@@ -239,15 +238,13 @@ wins and the Nosto part is missing:
 
 * `base_body_script`, `layout_head_javascript_router`, `layout_header_actions_cart_widget`: tagging and scripts are
   missing, so Nosto does not work correctly.
-* `element_product_listing_row`: a page beyond the last one has no pagination. With a single page of results there is
-  none in any case.
 * `element_product_listing_box`: product clicks are not tracked. Results and their order are not affected.
 * `element_sidebar_filter`: the filters are hidden if the theme keeps Shopware's check for aggregations.
 * `component_filter_panel_items`: Nosto filters are not shown.
 * `component_filter_range`: the filter has number inputs instead of the slider.
 * `component_filter_range_container`: the script needs the element with the class `nosto--range-slider`. Without it the
   range filter does not work.
-* `page_search_headline_text`: Shopware's headline is shown. It says 0 products on a page beyond the last one.
+* `page_search_headline_text`: Shopware's headline is shown.
 
 Nosto filters have their own rules:
 
@@ -279,7 +276,10 @@ Earlier versions always placed Nosto's templates above the active theme. After t
 
 * Check the theme's overrides against the list above. To keep the old order, add `@NostoIntegration` as the last entry
   of `views` in `theme.json`.
-* The plugin no longer overrides `component/pagination.html.twig` and the block `element_product_listing_wrapper_content`.
+* The plugin no longer overrides `component/pagination.html.twig` and the blocks `element_product_listing_wrapper_content`,
+  `element_product_listing_pagination_nav_actions`, `element_product_listing_row`, `element_product_listing_col`,
+  `element_product_listing_col_empty`, `element_product_listing_col_empty_alert` and
+  `element_product_listing_pagination_nav_bottom` in `component/product/listing.html.twig`.
 * The attributes `product-id`, `product-number`, `data-source`, `category-id` and `nosto-analytics` moved from
   `.cms-listing-col` to an element inside it. CSS selectors such as `.cms-listing-col > .card` no longer match.
 * The hidden element with `data-nosto-analytics` exists once per page instead of once per product.

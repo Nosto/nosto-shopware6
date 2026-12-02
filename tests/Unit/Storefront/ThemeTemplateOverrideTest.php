@@ -231,50 +231,6 @@ class ThemeTemplateOverrideTest extends TestCase
         self::assertStringNotContainsString('data-page="4"', $html);
     }
 
-    public function testPageBeyondTheLastOneKeepsThePagination(): void
-    {
-        $context = $this->listingContext();
-        $context['searchResult']->total = 0;
-        $context['searchResult']->page = 99;
-        $context['searchResult']->elements = [];
-        $context['searchResult']->criteria = [
-            'extensions' => [
-                'nostoPagination' => new Pagination(24, 98 * 24, 60),
-            ],
-        ];
-
-        $html = $this->render(self::LISTING, $context);
-
-        self::assertStringContainsString('listing.emptyResultMessage', $html);
-        self::assertSame(1, substr_count($html, '<nav'));
-        self::assertMatchesRegularExpression('/page-item active"[^>]*>\s*<a [^>]*data-page="3"/', $html);
-        self::assertMatchesRegularExpression('/page-last[^>]*>\s*<a [^>]*data-page="3"/', $html);
-        // The Shopware 6.7.0 release candidates point the disabled next link at the page after the last one, so check the page links only
-        self::assertStringNotContainsString('data-focus-id="4"', $html);
-        self::assertStringNotContainsString('data-page="9', $html);
-    }
-
-    /**
-     * The README lists this as a limitation, Shopware shows no pagination for a single page either.
-     */
-    public function testPageBeyondASinglePageHasNoPagination(): void
-    {
-        $context = $this->listingContext();
-        $context['searchResult']->total = 0;
-        $context['searchResult']->page = 2;
-        $context['searchResult']->elements = [];
-        $context['searchResult']->criteria = [
-            'extensions' => [
-                'nostoPagination' => new Pagination(24, 24, 5),
-            ],
-        ];
-
-        $html = $this->render(self::LISTING, $context);
-
-        self::assertStringContainsString('listing.emptyResultMessage', $html);
-        self::assertStringNotContainsString('<nav', $html);
-    }
-
     public function testEmptyResultHasNoPagination(): void
     {
         $context = $this->listingContext();
@@ -607,8 +563,9 @@ class ThemeTemplateOverrideTest extends TestCase
     {
         yield 'Nosto results' => [60, 60, 'search.headlineText 60'];
         yield 'Shopware results after the fallback' => [7, 60, 'search.headlineText 7'];
-        yield 'page beyond the last one' => [0, 60, 'search.headlineText 60'];
-        yield 'page beyond a single page' => [0, 5, 'search.headlineText 5'];
+        // Like Shopware, which counts no products on a page beyond the last one
+        yield 'page beyond the last one' => [0, 60, 'CORE'];
+        yield 'page beyond a single page' => [0, 5, 'CORE'];
         yield 'no results' => [0, 0, 'CORE'];
     }
 
