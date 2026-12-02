@@ -34,14 +34,17 @@ export default class NostoFilterSliderRange extends FilterRange {
         this._sliderContainer = DomAccess.querySelector(this.el, this.options.sliderContainer);
         this._sliderContainer.prepend(this.slider);
 
+        const min = this._normalizePrecision(this.options.minInputValue);
+        // getMax() widens single value ranges, the upper handle has to start there as well,
+        // otherwise the untouched filter counts as a selected maximum
+        const max = this._normalizePrecision(this.getMax());
+
         const start = this._inputMin.value.length
             ? this._normalizePrecision(this._inputMin.value)
-            : this._normalizePrecision(this.options.minInputValue);
+            : min;
         const end = this._inputMax.value.length
             ? this._normalizePrecision(this._inputMax.value)
-            : this._normalizePrecision(this.options.maxInputValue);
-        const min = this._normalizePrecision(this.options.minInputValue);
-        const max = this._normalizePrecision(this.getMax());
+            : max;
 
         this.options.minInputValue = min;
         this.options.maxInputValue = max;
