@@ -1,3 +1,6 @@
+# 6.1.39
+* Fix: Behebt Abstürze der Storefront-Suche und korrigiert die Trefferzahl bei einseitigen Suchergebnissen, wenn Shopware Nosto-Treffer herausfiltert.
+
 # 6.1.38
 * Fix: Die Produktliste wird nun unmittelbar nach dem Anwenden eines Filters auf Kategorie- und Suchseiten mit Infinite Scrolling aktualisiert
 
