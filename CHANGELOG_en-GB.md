@@ -1,3 +1,6 @@
+# 5.2.37
+* Fix: Prevent storefront search crashes and correct single-page result counts when Shopware filters out Nosto hits.
+
 # 5.2.36
 * Fix: Product listing now updates immediately after applying a filter on category and search pages with infinite scrolling
 
