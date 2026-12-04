@@ -11,16 +11,22 @@
     2. [General Settings Overview](#configuration-general-settings)
     3. [Tags Assignment Overview](#configuration-tag-assignment)
     4. [Feature Flags Overview](#configuration-features-flags)
-4. [Uninstallation](#uninstallation)
-5. [Nosto Plugin Job Scheduling](#job-scheduling)
+4. [Theme and template overrides](#template-overrides)
+    1. [Template order](#template-overrides-order)
+    2. [Templates the plugin extends](#template-overrides-list)
+    3. [Override rules](#template-overrides-rules)
+    4. [Known limitations](#template-overrides-limitations)
+    5. [Updating from a version that put Nosto above the theme](#template-overrides-update)
+5. [Uninstallation](#uninstallation)
+6. [Nosto Plugin Job Scheduling](#job-scheduling)
    1. [Features of Job Scheduling Dashboard](#job-scheduling-features)
    2. [Views of Job Scheduling Dashboard](#job-scheduling-view)
       1. [Listing View](#job-scheduling-view-listing)
       2. [Grouped View](#job-scheduling-view-group)
       3. [Chart View](#job-scheduling-view-chart)
    3. [Auto Load](#job-scheduling-auto-load)
-6. [Dependencies](#dependencies)
-7. [Development](#development)
+7. [Dependencies](#dependencies)
+8. [Development](#development)
    1. [Local Setup](#local-setup)
    2. [Test Setup](#test-setup)
 
@@ -172,6 +178,114 @@ This configuration card contains multiple feature toggles which enable/disable w
 product data. Also, there is possibility to enabling/disable ratings and reviews. Nosto supports tagging the rating and
 review metadata. The rating value and review count metadata can be used for creating advanced recommendation rules to
 promote products that are well reviewed.
+
+<a name="template-overrides"></a>
+# Theme and template overrides
+
+<a name="template-overrides-order"></a>
+## Template order
+
+The plugin follows Shopware's normal template order: the active theme comes first, then Nosto, then other plugins
+and apps, then the Shopware Storefront. A theme that defines `views` in its `theme.json` decides the
+order itself. The last entry wins:
+
+| `views` in `theme.json`                                            | Order, first wins                         |
+|--------------------------------------------------------------------|-------------------------------------------|
+| not set                                                            | Theme, Nosto, other plugins, Storefront   |
+| `["@Storefront", "@Plugins", "@MyTheme"]`                          | Theme, Nosto, other plugins, Storefront   |
+| `["@Storefront", "@MyTheme", "@Plugins"]`                          | Nosto, other plugins, Theme, Storefront   |
+| `["@Storefront", "@Plugins", "@MyTheme", "@NostoIntegration"]`     | Nosto, Theme, other plugins, Storefront   |
+
+After changing `theme.json`, run `bin/console theme:refresh` and `bin/console cache:clear`.
+
+<a name="template-overrides-list"></a>
+## Templates the plugin extends
+
+All paths are relative to `Resources/views/storefront`.
+
+| Template                                             | Blocks                                                                                          | What Nosto does                                                                   |
+|------------------------------------------------------|-------------------------------------------------------------------------------------------------|-----------------------------------------------------------------------------------|
+| `base.html.twig`                                     | `base_body_script`                                                                              | Adds tagging and scripts after `parent()`                                         |
+| `layout/meta.html.twig`                              | `layout_head_javascript_router`                                                                 | Adds routes after `parent()`                                                      |
+| `layout/header/actions/cart-widget.html.twig`        | `layout_header_actions_cart_widget`                                                             | Adds cart and customer tagging after `parent()`                                   |
+| `component/product/listing.html.twig`                | `element_product_listing_box`                                                                   | Wraps `parent()` in an element with click tracking data                           |
+| `component/listing/filter/filter-range.html.twig`    | `component_filter_range`, `component_filter_range_container`                                    | Adds slider options and the slider element around `parent()`                      |
+| `page/search/index.html.twig`                        | `page_search_headline_text`                                                                     | Replaces the headline text when Nosto returned results                            |
+| `element/cms-element-sidebar-filter.html.twig`       | `element_sidebar_filter`                                                                        | Shows the filters although Nosto results have no Shopware aggregations            |
+| `component/listing/filter-panel.html.twig`           | `component_filter_panel_items`                                                                  | Renders Nosto filters when there are any, otherwise `parent()`                    |
+| `component/listing/filter/filter-property-select.html.twig` | `component_filter_multi_select_list_item` and the blocks in it                           | Renders Nosto filter options, otherwise `parent()`                                |
+
+<a name="template-overrides-rules"></a>
+## Override rules
+
+* Extend the template in your theme at the same path with `sw_extends`, and override the smallest block you need.
+  Renaming or copying plugin files is not needed.
+* Call `{{ parent() }}` in every block from the table above. The tagging, the click tracking and the Nosto filters come
+  from there.
+* To change how a Nosto filter is rendered, override `nosto_integration_filter_panel_item_label_text`,
+  `nosto_integration_filter_panel_item_range` or `nosto_integration_filter_panel_item_rating` in
+  `component/listing/filter-panel.html.twig`.
+
+<a name="template-overrides-limitations"></a>
+## Known limitations
+
+A theme template at the same path must use `sw_extends`. Without it, it replaces both Shopware's and Nosto's template.
+
+Without `parent()`, or in a block that encloses one of the blocks above and is replaced as a whole, the theme's markup
+wins and the Nosto part is missing:
+
+* `base_body_script`, `layout_head_javascript_router`, `layout_header_actions_cart_widget`: tagging and scripts are
+  missing, so Nosto does not work correctly.
+* `element_product_listing_box`: product clicks are not tracked. Results and their order are not affected.
+* `element_sidebar_filter`: the filters are hidden if the theme keeps Shopware's check for aggregations.
+* `component_filter_panel_items`: Nosto filters are not shown.
+* `component_filter_range`: the filter has number inputs instead of the slider.
+* `component_filter_range_container`: the script needs the element with the class `nosto--range-slider`. Without it the
+  range filter does not work.
+* `page_search_headline_text`: Shopware's headline is shown.
+
+Nosto filters have their own rules:
+
+* Shopware's blocks for single filters, such as `component_filter_panel_item_properties`, and the template
+  `component/listing/filter/filter-multi-select-list-item.html.twig` have no effect on Nosto filters.
+* `component_filter_property_select_checkox_input`: the checkbox must keep `id="{{ domId ?? id }}"` and
+  `value="{{ id }}"`. Shopware's own filters use this block too, and have no `domId`. With another id, labels cannot be
+  clicked and the counts are not updated.
+* `component_filter_multi_select_list_item_checkbox_input`: the checkbox must keep `id="{{ domId }}"` and
+  `value="{{ id }}"`, for the same reason.
+* `component_filter_property_select_preview_list_item_label_element` and
+  `component_filter_multi_select_list_item_label_element`: the label must keep `for="{{ domId ?? id }}"`, for the same
+  reason.
+* `component_filter_property_select_preview_list_item`: replaced with Shopware's markup, Nosto filters without swatches
+  have no counts, and options with the same value in two filters get the same id, so a label can select the wrong one.
+* `component_filter_multi_select_list_item`: replaced with Shopware's markup, Nosto filters have no counts and swatches.
+  Options with the same value in two filters get the same id, so a label can select the wrong one.
+* `component_filter_property_select_preview`: `displayType` is always `text`. Use `color` and `media` to decide what to
+  show.
+* Colors that contain `url(` or anything but letters, digits, spaces and `#(),.%/+-_` are not shown.
+
+Other extensions: plugins with a `getTemplatePriority()` above 9999 come before Nosto, and so do apps with an unusual
+version, such as `v1.0` or `20250101`.
+
+<a name="template-overrides-update"></a>
+## Updating from a version that put Nosto above the theme
+
+Earlier versions always placed Nosto's templates above the active theme. After the update the theme's blocks win.
+
+* Check the theme's overrides against the list above. To keep the old order, add `@NostoIntegration` as the last entry
+  of `views` in `theme.json`.
+* The plugin no longer overrides `component/pagination.html.twig` and the blocks `element_product_listing_wrapper_content`,
+  `element_product_listing_pagination_nav_actions`, `element_product_listing_row`, `element_product_listing_col`,
+  `element_product_listing_col_empty`, `element_product_listing_col_empty_alert` and
+  `element_product_listing_pagination_nav_bottom` in `component/product/listing.html.twig`.
+* The attributes `product-id`, `product-number`, `data-source`, `category-id` and `nosto-analytics` moved from
+  `.cms-listing-col` to an element inside it. CSS selectors such as `.cms-listing-col > .card` no longer match.
+* The hidden element with `data-nosto-analytics` exists once per page instead of once per product.
+* The elements `nosto_result_id`, `nosto_search_type` and `nosto_search_type_reason` moved from the search headline to
+  the search tagging at the end of the page.
+* The storefront scripts for property and range filters return HTML-escaped values from `getLabels()`. Custom
+  scripts must not escape them again, and must decode them to show them as plain text.
+* HTML in the snippets `listing.filterRangeActiveMinLabel` and `listing.filterRangeActiveMaxLabel` is shown as text.
 
 <a name="uninstallation"></a>
 # Uninstallation
