@@ -60,6 +60,12 @@
             <argument key="$logger" type="service" id="monolog.logger.nosto_integration" />
             <argument key="$categoryRepository" type="service" id="category.repository" />
             <argument key="$filterPayloadService" type="service" id="Nosto\NostoIntegration\Service\FilterPayloadService" />
+            <argument key="$facetResponseCache" type="service" id="Nosto\NostoIntegration\Search\Request\FacetResponseCache" />
+        </service>
+
+        <service id="Nosto\NostoIntegration\Search\Request\FacetResponseCache">
+            <argument key="$cache" type="service" id="cache.object" />
+            <argument key="$logger" type="service" id="monolog.logger.nosto_integration" />
         </service>
 
         <service

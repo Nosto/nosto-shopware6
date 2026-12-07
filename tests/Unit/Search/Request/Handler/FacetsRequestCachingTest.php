@@ -1,0 +1,163 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Nosto\NostoIntegration\Tests\Unit\Search\Request\Handler;
+
+use Monolog\Logger;
+use Nosto\Model\Signup\Account;
+use Nosto\NostoIntegration\Model\ConfigProvider;
+use Nosto\NostoIntegration\Search\Request\FacetResponseCache;
+use Nosto\NostoIntegration\Search\Request\Handler\AbstractRequestHandler;
+use Nosto\NostoIntegration\Search\Request\Handler\SortingHandlerService;
+use Nosto\NostoIntegration\Service\FilterPayloadService;
+use Nosto\Operation\Search\SearchOperation;
+use Nosto\Result\Graphql\Search\SearchResult;
+use PHPUnit\Framework\MockObject\MockObject;
+use PHPUnit\Framework\TestCase;
+use Shopware\Core\Framework\DataAbstractionLayer\Search\Criteria;
+use Shopware\Core\System\SalesChannel\SalesChannelContext;
+use Symfony\Component\Cache\Adapter\ArrayAdapter;
+use Symfony\Component\HttpFoundation\Request;
+
+final class FacetsRequestCachingTest extends TestCase
+{
+    private const RAW_RESPONSE = '{"data":{"search":{"products":{"hits":[{"productId":"1"}],"total":1},'
+        . '"abTests":[{"id":"test-1","activeVariation":{"id":"v1"}}]}}}';
+
+    private AbstractRequestHandler $handler;
+
+    protected function setUp(): void
+    {
+        $logger = new Logger('test');
+        $args = [
+            $this->createMock(ConfigProvider::class),
+            $this->createMock(SortingHandlerService::class),
+            $logger,
+            $this->createMock(FilterPayloadService::class),
+            new FacetResponseCache(new ArrayAdapter(), $logger),
+        ];
+        $this->handler = new class(...$args) extends AbstractRequestHandler {
+            public ?SearchOperation $operation = null;
+
+            public function sendRequest(
+                Request $request,
+                Criteria $criteria,
+                SalesChannelContext $context,
+                ?int $limit = null,
+            ): SearchResult {
+                return $this->executeRequest($request, $this->operation, $limit);
+            }
+
+            public function paginate(Criteria $criteria, SearchOperation $searchOperation, ?int $limit): void
+            {
+                $this->setPaginationParams($criteria, $searchOperation, $limit);
+            }
+        };
+    }
+
+    private function operation(int $expectedCalls): SearchOperation&MockObject
+    {
+        $operation = $this->createMock(SearchOperation::class);
+        $operation->method('getQuery')->willReturn('query { search { products { total } } }');
+        $operation->method('getVariables')->willReturn([
+            'accountId' => 'test-account',
+            'query' => 'shoes',
+            'filter' => [],
+            'sessionParams' => [],
+        ]);
+        $operation->expects(self::exactly($expectedCalls))->method('executeSw')->willReturn([
+            self::RAW_RESPONSE,
+            new SearchResult(json_decode(self::RAW_RESPONSE)->data->search),
+        ]);
+
+        return $operation;
+    }
+
+    private function send(?int $limit): Request
+    {
+        $request = new Request();
+        $this->handler->sendRequest(
+            $request,
+            new Criteria(),
+            $this->createMock(SalesChannelContext::class),
+            $limit,
+        );
+
+        return $request;
+    }
+
+    public function testResultsRequestIsNeverCached(): void
+    {
+        $this->handler->operation = $this->operation(2);
+
+        $this->send(null);
+        $this->send(null);
+    }
+
+    public function testHandlerWithoutCacheStillCallsNosto(): void
+    {
+        $args = [
+            $this->createMock(ConfigProvider::class),
+            $this->createMock(SortingHandlerService::class),
+            new Logger('test'),
+            $this->createMock(FilterPayloadService::class),
+        ];
+        $handler = new class(...$args) extends AbstractRequestHandler {
+            public ?SearchOperation $operation = null;
+
+            public function sendRequest(
+                Request $request,
+                Criteria $criteria,
+                SalesChannelContext $context,
+                ?int $limit = null,
+            ): SearchResult {
+                return $this->executeRequest($request, $this->operation, $limit);
+            }
+        };
+        $handler->operation = $this->operation(2);
+        $this->handler = $handler;
+
+        $this->send(AbstractRequestHandler::FACETS_ONLY_LIMIT);
+        $this->send(AbstractRequestHandler::FACETS_ONLY_LIMIT);
+    }
+
+    public function testFacetsOnlyRequestIsServedFromCacheAfterWarmUp(): void
+    {
+        $this->handler->operation = $this->operation(1);
+
+        $this->send(AbstractRequestHandler::FACETS_ONLY_LIMIT);
+        $request = $this->send(AbstractRequestHandler::FACETS_ONLY_LIMIT);
+
+        // A cache hit must keep the same side effects as a live Nosto response.
+        self::assertTrue($request->attributes->get('isInitialSearch'));
+        self::assertSame(
+            [],
+            json_decode($request->attributes->get('nostoAPIResult'))->data->search->products->hits,
+        );
+        self::assertNotNull($request->attributes->get('setNostoAbTestsCookie'));
+    }
+
+    /**
+     * @return iterable<string, array{?int, int}>
+     */
+    public static function pageOffsetProvider(): iterable
+    {
+        yield 'facets-only request ignores the page' => [AbstractRequestHandler::FACETS_ONLY_LIMIT, 0];
+        yield 'results request keeps the page' => [null, 24];
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('pageOffsetProvider')]
+    public function testPageOffsetIsOnlySentForResults(?int $limit, int $expectedFrom): void
+    {
+        $criteria = new Criteria();
+        $criteria->setLimit(24);
+        $criteria->setOffset(24);
+        $operation = new SearchOperation(new Account('test-account'));
+
+        $this->handler->paginate($criteria, $operation, $limit);
+
+        // Facets do not depend on the page, so every page shares one cached facet response.
+        self::assertSame($expectedFrom, $operation->getVariables()['from']);
+    }
+}

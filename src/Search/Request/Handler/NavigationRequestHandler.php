@@ -9,6 +9,7 @@ use Nosto\NostoIntegration\Enums\CategoryNamingOptions;
 use Nosto\NostoIntegration\Model\ConfigProvider;
 use Nosto\NostoIntegration\Model\Nosto\Entity\Product\Builder;
 use Nosto\NostoIntegration\Model\Nosto\Entity\Product\Category\TreeBuilder;
+use Nosto\NostoIntegration\Search\Request\FacetResponseCache;
 use Nosto\NostoIntegration\Service\FilterPayloadService;
 use Nosto\NostoIntegration\Utils\NostoCriteriaFactory;
 use Nosto\Result\Graphql\Search\SearchResult;
@@ -26,8 +27,15 @@ class NavigationRequestHandler extends AbstractRequestHandler
         Logger $logger,
         FilterPayloadService $filterPayloadService,
         private readonly EntityRepository $categoryRepository,
+        ?FacetResponseCache $facetResponseCache = null,
     ) {
-        parent::__construct($configProvider, $sortingHandlerService, $logger, $filterPayloadService);
+        parent::__construct(
+            $configProvider,
+            $sortingHandlerService,
+            $logger,
+            $filterPayloadService,
+            $facetResponseCache,
+        );
     }
 
     public function sendRequest(
@@ -56,18 +64,7 @@ class NavigationRequestHandler extends AbstractRequestHandler
             );
         }
 
-        $searchOperation->setResponseTimeout(3);
-        $searchOperation->setConnectTimeout(3);
-        $nostoResponse = $searchOperation->executeSw();
-
-        if (empty($searchOperation->getVariables()['filter'])) {
-            $data = json_decode($nostoResponse[0]);
-            $data->data->search->products->hits = [];
-            $request->attributes->set('nostoAPIResult', json_encode($data));
-            $request->attributes->set('isInitialSearch', true);
-        }
-        $this->updateAbTestsCookie($request, $nostoResponse[1]->getAbTests());
-        return $nostoResponse[1];
+        return $this->executeRequest($request, $searchOperation, $limit);
     }
 
     private function fetchCategoryPath(string $categoryId, SalesChannelContext $context): ?string
