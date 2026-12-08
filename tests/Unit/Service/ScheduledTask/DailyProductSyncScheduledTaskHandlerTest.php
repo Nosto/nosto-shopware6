@@ -8,6 +8,7 @@ use Nosto\NostoIntegration\Api\Route\NostoSyncRoute;
 use Nosto\NostoIntegration\Model\Config\NostoConfigService;
 use Nosto\NostoIntegration\Model\ConfigProvider;
 use Nosto\NostoIntegration\Model\Nosto\Entity\Product\CachedProvider;
+use Nosto\NostoIntegration\Search\Request\FacetResponseCache;
 use Nosto\NostoIntegration\Service\FilterPayloadStore;
 use Nosto\NostoIntegration\Service\ScheduledTask\DailyProductSyncScheduledTaskHandler;
 use PHPUnit\Framework\TestCase;
@@ -38,10 +39,13 @@ final class DailyProductSyncScheduledTaskHandlerTest extends TestCase
                 $this->callback(static fn (Context $context): bool => $context->getSource() instanceof SystemSource),
             );
 
+        $clearedPrefixes = [];
         $cache = $this->createMock(TagAwareAdapterInterface::class);
-        $cache->expects($this->once())
-            ->method('clear')
-            ->with(CachedProvider::CACHE_PREFIX);
+        $cache->method('clear')->willReturnCallback(static function (string $prefix) use (&$clearedPrefixes): bool {
+            $clearedPrefixes[] = $prefix;
+
+            return true;
+        });
 
         $filterPayloadStore = $this->createMock(FilterPayloadStore::class);
         $filterPayloadStore->expects($this->once())
@@ -61,6 +65,8 @@ final class DailyProductSyncScheduledTaskHandlerTest extends TestCase
         );
 
         $handler->run();
+
+        self::assertSame([CachedProvider::CACHE_PREFIX, FacetResponseCache::CACHE_PREFIX], $clearedPrefixes);
     }
 
     public function testRunSkipsWhenDailyProductSyncIsDisabled(): void
