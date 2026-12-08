@@ -13,9 +13,10 @@ use Throwable;
 
 /**
  * Caches the facets-only search response. Of the visitor's session params only the segments
- * go into the key, since merchandising rules can target them. Responses with errors are
- * never stored, and unusual requests (long search terms, many filter values, odd A/B test
- * input) skip the cache so random input cannot fill it.
+ * go into the key, since merchandising rules can target them. Responses with errors or with
+ * an A/B assignment the request did not have are never stored. Requests with long search
+ * terms, many filter values, range filters or odd A/B test input skip the cache, which limits
+ * how much random input can add to it. Each new search term still adds an entry until it expires.
  */
 class FacetResponseCache
 {
@@ -40,7 +41,8 @@ class FacetResponseCache
      */
     public function fetch(SearchOperation $searchOperation): array
     {
-        if (!$this->isCacheable($searchOperation->getVariables())) {
+        $variables = $searchOperation->getVariables();
+        if (!$this->isCacheable($variables)) {
             return $searchOperation->executeSw();
         }
 
@@ -57,7 +59,7 @@ class FacetResponseCache
         }
 
         $response = $searchOperation->executeSw();
-        $this->save($item, $response[0]);
+        $this->save($item, $response[0], $variables['abTests'] ?? null);
 
         return $response;
     }
@@ -86,6 +88,11 @@ class FacetResponseCache
 
         $filterValues = 0;
         foreach ($variables['filter'] ?? [] as $filter) {
+            // Range bounds come from free input such as a price slider, so each one would be a new entry.
+            if (isset($filter['range'])) {
+                return false;
+            }
+
             $values = $filter['value'] ?? null;
             $filterValues += is_array($values) ? max(1, count($values)) : 1;
         }
@@ -101,21 +108,13 @@ class FacetResponseCache
      */
     private function hasValidAbTests(mixed $abTests): bool
     {
-        if ($abTests === null || $abTests === []) {
+        if ($abTests === null) {
             return true;
         }
 
-        if (!is_array($abTests) || !array_is_list($abTests) || count($abTests) > self::MAX_AB_TESTS) {
-            return false;
-        }
+        $assignments = $this->abAssignments($abTests);
 
-        foreach ($abTests as $abTest) {
-            if (!is_string($abTest['id'] ?? null) || !is_string($abTest['activeVariation']['id'] ?? null)) {
-                return false;
-            }
-        }
-
-        return true;
+        return $assignments !== null && count($assignments) <= self::MAX_AB_TESTS;
     }
 
     private function toSearchResult(string $raw): ?SearchResult
@@ -125,11 +124,50 @@ class FacetResponseCache
         return $search instanceof \stdClass ? new SearchResult($search) : null;
     }
 
-    private function save(CacheItemInterface $item, mixed $raw): void
+    /**
+     * A/B assignments as a list of encoded test and variation id pairs.
+     *
+     * @return list<string>|null null when the input is not a list of tests with string ids
+     */
+    private function abAssignments(mixed $abTests): ?array
     {
+        if (!is_array($abTests) || !array_is_list($abTests)) {
+            return null;
+        }
+
+        $assignments = [];
+        foreach ($abTests as $abTest) {
+            $id = $abTest['id'] ?? null;
+            $variationId = $abTest['activeVariation']['id'] ?? null;
+            if (!is_string($id) || !is_string($variationId)) {
+                return null;
+            }
+            $assignments[] = json_encode([$id, $variationId], JSON_THROW_ON_ERROR);
+        }
+
+        return $assignments;
+    }
+
+    private function save(CacheItemInterface $item, mixed $raw, mixed $requestAbTests): void
+    {
+        $response = is_string($raw) ? json_decode($raw, true) : null;
+
         // The SDK accepts a response with GraphQL errors when products were found, so a
         // partial facet list could otherwise be served to every visitor until it expires.
-        if (!is_string($raw) || isset(json_decode($raw)->errors)) {
+        if (!is_array($response) || isset($response['errors'])) {
+            return;
+        }
+
+        // When Nosto assigns or changes an A/B variation, the facets belong to that variation.
+        // Serving them to a shopper who gets another variation could drop their selected filters.
+        // Tests the request has but the response lacks (for example ended ones) are fine: the
+        // request's tests are part of the key, so only shoppers with the same cookie share it.
+        $responseAssignments = $this->abAssignments($response['data']['search']['abTests'] ?? []);
+        $requestAssignments = $this->abAssignments($requestAbTests ?? []);
+        if ($responseAssignments === null
+            || $requestAssignments === null
+            || array_diff($responseAssignments, $requestAssignments) !== []
+        ) {
             return;
         }
 

@@ -65,6 +65,13 @@ final class FacetsRequestCachingTest extends TestCase
             'query' => 'shoes',
             'filter' => [],
             'sessionParams' => [],
+            // Same assignment as in the response: a returning shopper.
+            'abTests' => [[
+                'id' => 'test-1',
+                'activeVariation' => [
+                    'id' => 'v1',
+                ],
+            ]],
         ]);
         $operation->expects(self::exactly($expectedCalls))->method('executeSw')->willReturn([
             self::RAW_RESPONSE,

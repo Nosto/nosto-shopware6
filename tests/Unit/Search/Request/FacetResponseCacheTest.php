@@ -62,11 +62,37 @@ final class FacetResponseCacheTest extends TestCase
     }
 
     /**
+     * @param list<array{id: string, activeVariation: array{id: string}}>|null $abTests A/B assignments in the response
      * @return array{0: string, 1: SearchResult}
      */
-    private function nostoResponse(): array
+    private function nostoResponse(?array $abTests = null): array
     {
-        return [self::RAW_RESPONSE, new SearchResult(json_decode(self::RAW_RESPONSE)->data->search)];
+        $raw = self::RAW_RESPONSE;
+        if ($abTests !== null) {
+            $data = json_decode($raw, true);
+            $data['data']['search']['abTests'] = $abTests;
+            $raw = json_encode($data, JSON_THROW_ON_ERROR);
+        }
+
+        return [$raw, new SearchResult(json_decode($raw)->data->search)];
+    }
+
+    /**
+     * @return list<array{id: string, activeVariation: array{id: string}}>
+     */
+    private static function abTests(string ...$variations): array
+    {
+        $abTests = [];
+        foreach ($variations as $index => $variation) {
+            $abTests[] = [
+                'id' => 'test-' . $index,
+                'activeVariation' => [
+                    'id' => $variation,
+                ],
+            ];
+        }
+
+        return $abTests;
     }
 
     public function testMissCallsNostoAndReturnsItsResponse(): void
@@ -230,6 +256,14 @@ final class FacetResponseCacheTest extends TestCase
                 'id' => 'test-1',
             ],
         ]];
+        yield 'price range filter' => [[
+            'filter' => [[
+                'field' => 'price',
+                'range' => [
+                    'gt' => '10',
+                ],
+            ]],
+        ]];
     }
 
     /**
@@ -252,22 +286,74 @@ final class FacetResponseCacheTest extends TestCase
             'query' => str_repeat('a', FacetResponseCache::MAX_QUERY_LENGTH),
             'filter' => [[
                 'field' => 'brand',
-                'value' => array_map('strval', range(1, FacetResponseCache::MAX_FILTER_VALUES - 1)),
-            ], [
-                'field' => 'price',
-                'range' => [[
-                    'gte' => '10',
-                ]],
+                'value' => array_map('strval', range(1, FacetResponseCache::MAX_FILTER_VALUES)),
             ]],
-            'abTests' => array_fill(0, FacetResponseCache::MAX_AB_TESTS, [
-                'id' => 'test-1',
-                'activeVariation' => [
-                    'id' => 'v1',
-                ],
-            ]),
+            'abTests' => self::abTests(...array_fill(0, FacetResponseCache::MAX_AB_TESTS, 'v1')),
         ];
         $first = $this->operation($variables);
-        $first->method('executeSw')->willReturn($this->nostoResponse());
+        $first->method('executeSw')->willReturn($this->nostoResponse($variables['abTests']));
+        $this->cache()->fetch($first);
+
+        $second = $this->operation($variables);
+        $second->expects(self::never())->method('executeSw');
+        $this->cache()->fetch($second);
+    }
+
+    /**
+     * @return iterable<string, array{?list<array<string, mixed>>, list<array<string, mixed>>}>
+     */
+    public static function abAssignmentChangeProvider(): iterable
+    {
+        yield 'new shopper gets assigned' => [null, self::abTests('v1')];
+        yield 'assignment changed' => [self::abTests('v1'), self::abTests('v2')];
+        yield 'test added' => [self::abTests('v1'), self::abTests('v1', 'v1')];
+    }
+
+    /**
+     * @param list<array<string, mixed>>|null $requestAbTests
+     * @param list<array<string, mixed>> $responseAbTests
+     */
+    #[\PHPUnit\Framework\Attributes\DataProvider('abAssignmentChangeProvider')]
+    public function testResponseWithChangedAbAssignmentIsNotCached(?array $requestAbTests, array $responseAbTests): void
+    {
+        // The facets belong to the variation Nosto picked, so they must not be served to
+        // shoppers who would get a different one.
+        $variables = [
+            'abTests' => $requestAbTests,
+        ];
+        foreach ([1, 2] as $attempt) {
+            $operation = $this->operation($variables);
+            $operation->expects(self::once())->method('executeSw')->willReturn($this->nostoResponse($responseAbTests));
+            $this->cache()->fetch($operation);
+        }
+    }
+
+    /**
+     * @return iterable<string, array{list<array<string, mixed>>, list<array<string, mixed>>}>
+     */
+    public static function knownAbAssignmentProvider(): iterable
+    {
+        yield 'same assignment in another order' => [
+            array_reverse(self::abTests('v1', 'v2')),
+            self::abTests('v1', 'v2'),
+        ];
+        // The cookie keeps a test after it ends, so Nosto leaving it out must not block the cache.
+        yield 'one test ended' => [self::abTests('v1', 'v1'), self::abTests('v1')];
+        yield 'all tests ended' => [self::abTests('v1'), []];
+    }
+
+    /**
+     * @param list<array<string, mixed>> $requestAbTests
+     * @param list<array<string, mixed>> $responseAbTests
+     */
+    #[\PHPUnit\Framework\Attributes\DataProvider('knownAbAssignmentProvider')]
+    public function testResponseWithOnlyKnownAbAssignmentsIsCached(array $requestAbTests, array $responseAbTests): void
+    {
+        $variables = [
+            'abTests' => $requestAbTests,
+        ];
+        $first = $this->operation($variables);
+        $first->method('executeSw')->willReturn($this->nostoResponse($responseAbTests));
         $this->cache()->fetch($first);
 
         $second = $this->operation($variables);
