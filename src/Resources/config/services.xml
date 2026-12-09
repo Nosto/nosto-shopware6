@@ -212,7 +212,7 @@
 
         <service id="Nosto\NostoIntegration\Service\QueuedJobIdProvider">
             <argument key="$sendersLocator" type="service" id="messenger.senders_locator"/>
-            <argument key="$routingOverwrite">%shopware.messenger.routing_overwrite%</argument>
+            <argument key="$parameterBag" type="service" id="parameter_bag"/>
             <argument key="$logger" type="service" id="monolog.logger.nosto_integration"/>
         </service>
 

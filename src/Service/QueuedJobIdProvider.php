@@ -18,6 +18,7 @@ use Nosto\NostoIntegration\Model\Operation\ProductSyncHandler;
 use Psr\Log\LoggerInterface;
 use ReflectionClass;
 use RuntimeException;
+use Symfony\Component\DependencyInjection\ParameterBag\ParameterBagInterface;
 use Symfony\Component\Messenger\Bridge\Doctrine\Transport\DoctrineTransport;
 use Symfony\Component\Messenger\Envelope;
 use Symfony\Component\Messenger\Stamp\TransportNamesStamp;
@@ -42,15 +43,24 @@ class QueuedJobIdProvider
         ProductSyncMessage::class => ProductSyncHandler::HANDLER_CODE,
     ];
 
+    private const ROUTING_OVERWRITE_PARAMETER = 'shopware.messenger.routing_overwrite';
+
     /**
-     * @param array<string, string|list<string>|null> $routingOverwrite shopware.messenger.routing_overwrite
+     * @var array<string, string|list<string>|null>
      */
+    private readonly array $routingOverwrite;
+
     public function __construct(
         private readonly Connection $connection,
         private readonly SendersLocatorInterface $sendersLocator,
-        private readonly array $routingOverwrite,
+        ParameterBagInterface $parameterBag,
         private readonly LoggerInterface $logger,
     ) {
+        // Shopware versions before the routing overwrite setting have no such parameter and no overwrites.
+        $routingOverwrite = $parameterBag->has(self::ROUTING_OVERWRITE_PARAMETER)
+            ? $parameterBag->get(self::ROUTING_OVERWRITE_PARAMETER)
+            : [];
+        $this->routingOverwrite = is_array($routingOverwrite) ? $routingOverwrite : [];
     }
 
     /**

@@ -20,6 +20,7 @@ use Psr\Log\LoggerInterface;
 use RuntimeException;
 use Shopware\Core\Framework\MessageQueue\AsyncMessageInterface;
 use Shopware\Core\Framework\Uuid\Uuid;
+use Symfony\Component\DependencyInjection\ParameterBag\ParameterBag;
 use Symfony\Component\DependencyInjection\ServiceLocator;
 use Symfony\Component\Messenger\Bridge\Doctrine\Transport\DoctrineTransport;
 use Symfony\Component\Messenger\Transport\Sender\SendersLocator;
@@ -270,6 +271,28 @@ final class QueuedJobIdProviderTest extends TestCase
         yield 'empty string' => [''];
     }
 
+    public function testShopwareVersionsWithoutRoutingOverwritesUseTheDefaultRouting(): void
+    {
+        $provider = $this->createProvider(
+            $this->createMock(Connection::class),
+            parameterBag: new ParameterBag(),
+        );
+
+        self::assertTrue($provider->isAvailable());
+        self::assertSame(
+            [
+                [
+                    CategorySyncHandler::HANDLER_CODE,
+                    ExchangeRateSyncHandler::HANDLER_CODE,
+                    OrderSyncHandler::HANDLER_CODE,
+                    ProductSyncHandler::HANDLER_CODE,
+                ],
+                [MarketingPermissionSyncHandler::HANDLER_CODE],
+            ],
+            $provider->getJobTypesByTransport(),
+        );
+    }
+
     public function testTheOrderOfTheTransportsDoesNotSplitAGroup(): void
     {
         $provider = $this->createProvider(
@@ -313,6 +336,7 @@ final class QueuedJobIdProviderTest extends TestCase
         ],
         array $routingOverwrite = [],
         ?LoggerInterface $logger = null,
+        ?ParameterBag $parameterBag = null,
     ): QueuedJobIdProvider {
         $doctrineTransport = $this->createMock(DoctrineTransport::class);
         $rabbitMqTransport = $this->createMock(TransportInterface::class);
@@ -325,7 +349,9 @@ final class QueuedJobIdProviderTest extends TestCase
         return new QueuedJobIdProvider(
             $connection,
             new SendersLocator($routing, $transports),
-            $routingOverwrite,
+            $parameterBag ?? new ParameterBag([
+                'shopware.messenger.routing_overwrite' => $routingOverwrite,
+            ]),
             $logger ?? $this->createMock(LoggerInterface::class),
         );
     }
