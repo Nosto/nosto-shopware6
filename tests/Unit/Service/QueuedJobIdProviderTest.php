@@ -6,15 +6,27 @@ namespace Nosto\NostoIntegration\Tests\Unit\Service;
 
 use ArrayIterator;
 use Doctrine\DBAL\Connection;
+use Nosto\NostoIntegration\Async\OrderSyncMessage;
+use Nosto\NostoIntegration\Async\ProductSyncMessage;
+use Nosto\NostoIntegration\Model\Operation\CategorySyncHandler;
+use Nosto\NostoIntegration\Model\Operation\ExchangeRateSyncHandler;
+use Nosto\NostoIntegration\Model\Operation\MarketingPermissionSyncHandler;
+use Nosto\NostoIntegration\Model\Operation\OrderSyncHandler;
+use Nosto\NostoIntegration\Model\Operation\ProductSyncHandler;
 use Nosto\NostoIntegration\Service\QueuedJobIdProvider;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
+use Psr\Log\LoggerInterface;
 use RuntimeException;
+use Shopware\Core\Framework\MessageQueue\AsyncMessageInterface;
 use Shopware\Core\Framework\Uuid\Uuid;
+use Symfony\Component\DependencyInjection\ServiceLocator;
+use Symfony\Component\Messenger\Bridge\Doctrine\Transport\DoctrineTransport;
+use Symfony\Component\Messenger\Transport\Sender\SendersLocator;
+use Symfony\Component\Messenger\Transport\TransportInterface;
 
 final class QueuedJobIdProviderTest extends TestCase
 {
-    private const DOCTRINE_DSN = 'doctrine://default?auto_setup=false';
-
     public function testGetJobIdsCollectsOnlyTheOwnJobIdOfEachQueuedJobMessage(): void
     {
         $firstJobId = Uuid::randomHex();
@@ -40,7 +52,7 @@ final class QueuedJobIdProviderTest extends TestCase
             ),
         ]);
 
-        $jobIds = (new QueuedJobIdProvider($connection, self::DOCTRINE_DSN))->getJobIds();
+        $jobIds = $this->createProvider($connection)->getJobIds();
 
         self::assertSame([$firstJobId, $secondJobId], array_keys($jobIds));
     }
@@ -61,7 +73,7 @@ final class QueuedJobIdProviderTest extends TestCase
             $this->createRow('Nosto\\NostoIntegration\\Async\\ProductSyncMessage', '{"jobId":"' . $jobId . '"}'),
         ]);
 
-        $jobIds = (new QueuedJobIdProvider($connection, self::DOCTRINE_DSN))->getJobIds();
+        $jobIds = $this->createProvider($connection)->getJobIds();
 
         self::assertSame([$jobId], array_keys($jobIds));
     }
@@ -74,7 +86,7 @@ final class QueuedJobIdProviderTest extends TestCase
 
         $this->expectException(RuntimeException::class);
 
-        (new QueuedJobIdProvider($connection, self::DOCTRINE_DSN))->getJobIds();
+        $this->createProvider($connection)->getJobIds();
     }
 
     public function testGetJobIdsSkipsTheFailedQueue(): void
@@ -90,22 +102,231 @@ final class QueuedJobIdProviderTest extends TestCase
             )
             ->willReturn(new ArrayIterator([]));
 
-        (new QueuedJobIdProvider($connection, self::DOCTRINE_DSN))->getJobIds();
+        $this->createProvider($connection)->getJobIds();
     }
 
     public function testGetJobIdsReturnsNothingForAnEmptyQueue(): void
     {
-        self::assertSame([], (new QueuedJobIdProvider($this->createConnection([]), self::DOCTRINE_DSN))->getJobIds());
+        self::assertSame([], $this->createProvider($this->createConnection([]))->getJobIds());
     }
 
-    public function testIsAvailableOnlyForTheDoctrineTransport(): void
+    public function testIsAvailableWhenNostoJobMessagesGoToADoctrineTransport(): void
     {
-        $connection = $this->createMock(Connection::class);
+        $logger = $this->createMock(LoggerInterface::class);
+        $logger->expects($this->never())->method('warning');
 
-        self::assertTrue((new QueuedJobIdProvider($connection, self::DOCTRINE_DSN))->isAvailable());
-        self::assertFalse((new QueuedJobIdProvider($connection, 'redis://localhost:6379/messages'))->isAvailable());
-        self::assertFalse(
-            (new QueuedJobIdProvider($connection, 'amqp://guest:guest@localhost:5672/%2f/messages'))->isAvailable(),
+        self::assertTrue($this->createProvider($this->createMock(Connection::class), logger: $logger)->isAvailable());
+    }
+
+    public function testIsNotAvailableWhenNostoJobMessagesGoToAnotherTransport(): void
+    {
+        $provider = $this->createProvider(
+            $this->createMock(Connection::class),
+            routing: [
+                AsyncMessageInterface::class => ['rabbitmq'],
+            ],
+        );
+
+        self::assertFalse($provider->isAvailable());
+    }
+
+    public function testIsNotAvailableWhenARoutingOverwriteSendsOneNostoJobMessageToAnotherTransport(): void
+    {
+        $provider = $this->createProvider(
+            $this->createMock(Connection::class),
+            routingOverwrite: [
+                ProductSyncMessage::class => 'rabbitmq',
+            ],
+        );
+
+        self::assertFalse($provider->isAvailable());
+    }
+
+    public function testIsNotAvailableWhenARoutingOverwriteSendsAllAsyncMessagesToAnotherTransport(): void
+    {
+        $provider = $this->createProvider(
+            $this->createMock(Connection::class),
+            routingOverwrite: [
+                AsyncMessageInterface::class => ['rabbitmq'],
+            ],
+        );
+
+        self::assertFalse($provider->isAvailable());
+    }
+
+    public function testIsAvailableWhenARoutingOverwriteSendsNostoJobMessagesToAnotherDoctrineTransport(): void
+    {
+        $provider = $this->createProvider(
+            $this->createMock(Connection::class),
+            routing: [
+                AsyncMessageInterface::class => ['rabbitmq'],
+            ],
+            routingOverwrite: [
+                AsyncMessageInterface::class => 'low_priority',
+            ],
+        );
+
+        self::assertTrue($provider->isAvailable());
+    }
+
+    public function testIsNotAvailableWhenNostoJobMessagesAreNotQueued(): void
+    {
+        self::assertFalse($this->createProvider($this->createMock(Connection::class), routing: [])->isAvailable());
+    }
+
+    public function testIsNotAvailableAndLogsWhenTheTransportCannotBeFound(): void
+    {
+        $logger = $this->createMock(LoggerInterface::class);
+        $logger->expects($this->once())
+            ->method('warning')
+            ->with($this->stringContains('Unable to find the transport of the queued Nosto job messages'));
+        $provider = $this->createProvider(
+            $this->createMock(Connection::class),
+            routingOverwrite: [
+                ProductSyncMessage::class => 'unknown',
+            ],
+            logger: $logger,
+        );
+
+        self::assertFalse($provider->isAvailable());
+    }
+
+    public function testJobTypesThatGoToTheSameTransportShareAGroup(): void
+    {
+        self::assertSame(
+            [
+                [
+                    CategorySyncHandler::HANDLER_CODE,
+                    ExchangeRateSyncHandler::HANDLER_CODE,
+                    OrderSyncHandler::HANDLER_CODE,
+                    ProductSyncHandler::HANDLER_CODE,
+                ],
+                [MarketingPermissionSyncHandler::HANDLER_CODE],
+            ],
+            $this->createProvider($this->createMock(Connection::class))->getJobTypesByTransport(),
+        );
+    }
+
+    public function testAnExactClassRoutingOverwriteWinsOverAnInterfaceOne(): void
+    {
+        $provider = $this->createProvider(
+            $this->createMock(Connection::class),
+            routingOverwrite: [
+                AsyncMessageInterface::class => 'rabbitmq',
+                ProductSyncMessage::class => 'async',
+            ],
+        );
+
+        self::assertSame(
+            [
+                [
+                    CategorySyncHandler::HANDLER_CODE,
+                    ExchangeRateSyncHandler::HANDLER_CODE,
+                    OrderSyncHandler::HANDLER_CODE,
+                ],
+                [MarketingPermissionSyncHandler::HANDLER_CODE],
+                [ProductSyncHandler::HANDLER_CODE],
+            ],
+            $provider->getJobTypesByTransport(),
+        );
+    }
+
+    /**
+     * @param string|list<string>|null $emptyTransportNames
+     */
+    #[DataProvider('emptyTransportNamesProvider')]
+    public function testAnEmptyExactClassRoutingOverwriteUsesTheDefaultRoutingInsteadOfAnInterfaceOne(
+        string|array|null $emptyTransportNames,
+    ): void {
+        $provider = $this->createProvider(
+            $this->createMock(Connection::class),
+            routingOverwrite: [
+                AsyncMessageInterface::class => 'rabbitmq',
+                ProductSyncMessage::class => $emptyTransportNames,
+            ],
+        );
+
+        self::assertSame(
+            [
+                [
+                    CategorySyncHandler::HANDLER_CODE,
+                    ExchangeRateSyncHandler::HANDLER_CODE,
+                    OrderSyncHandler::HANDLER_CODE,
+                ],
+                [MarketingPermissionSyncHandler::HANDLER_CODE],
+                [ProductSyncHandler::HANDLER_CODE],
+            ],
+            $provider->getJobTypesByTransport(),
+        );
+    }
+
+    /**
+     * @return iterable<string, array{string|list<string>|null}>
+     */
+    public static function emptyTransportNamesProvider(): iterable
+    {
+        yield 'null' => [null];
+        yield 'empty list' => [[]];
+        yield 'empty string' => [''];
+    }
+
+    public function testTheOrderOfTheTransportsDoesNotSplitAGroup(): void
+    {
+        $provider = $this->createProvider(
+            $this->createMock(Connection::class),
+            routingOverwrite: [
+                OrderSyncMessage::class => ['async', 'rabbitmq'],
+                ProductSyncMessage::class => ['rabbitmq', 'async'],
+            ],
+        );
+
+        self::assertSame(
+            [
+                [CategorySyncHandler::HANDLER_CODE, ExchangeRateSyncHandler::HANDLER_CODE],
+                [MarketingPermissionSyncHandler::HANDLER_CODE],
+                [OrderSyncHandler::HANDLER_CODE, ProductSyncHandler::HANDLER_CODE],
+            ],
+            $provider->getJobTypesByTransport(),
+        );
+    }
+
+    public function testThereAreNoJobTypeGroupsWhenTheTransportCannotBeFound(): void
+    {
+        $provider = $this->createProvider(
+            $this->createMock(Connection::class),
+            routingOverwrite: [
+                ProductSyncMessage::class => 'unknown',
+            ],
+        );
+
+        self::assertSame([], $provider->getJobTypesByTransport());
+    }
+
+    /**
+     * @param array<string, list<string>> $routing
+     * @param array<string, string|list<string>|null> $routingOverwrite
+     */
+    private function createProvider(
+        Connection $connection,
+        array $routing = [
+            AsyncMessageInterface::class => ['async'],
+        ],
+        array $routingOverwrite = [],
+        ?LoggerInterface $logger = null,
+    ): QueuedJobIdProvider {
+        $doctrineTransport = $this->createMock(DoctrineTransport::class);
+        $rabbitMqTransport = $this->createMock(TransportInterface::class);
+        $transports = new ServiceLocator([
+            'async' => static fn (): DoctrineTransport => $doctrineTransport,
+            'low_priority' => static fn (): DoctrineTransport => $doctrineTransport,
+            'rabbitmq' => static fn (): TransportInterface => $rabbitMqTransport,
+        ]);
+
+        return new QueuedJobIdProvider(
+            $connection,
+            new SendersLocator($routing, $transports),
+            $routingOverwrite,
+            $logger ?? $this->createMock(LoggerInterface::class),
         );
     }
 
