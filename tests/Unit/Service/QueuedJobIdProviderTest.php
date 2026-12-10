@@ -227,6 +227,9 @@ final class QueuedJobIdProviderTest extends TestCase
         $provider = $this->createProvider($connection, queueTable: $tableName);
 
         self::assertFalse($provider->isAvailable());
+
+        $this->expectException(RuntimeException::class);
+        $provider->getJobIds();
     }
 
     /**
@@ -395,6 +398,17 @@ final class QueuedJobIdProviderTest extends TestCase
     }
 
     /**
+     * isAvailable() turns every error into a warning, so a failed check inside a test transport shows up here.
+     */
+    private function createLoggerWithoutWarnings(): LoggerInterface
+    {
+        $logger = $this->createMock(LoggerInterface::class);
+        $logger->expects($this->never())->method('warning');
+
+        return $logger;
+    }
+
+    /**
      * A Doctrine transport that only reports its table for the plugin's own connection, like Symfony's does.
      */
     private function createDoctrineTransport(Connection $connection, ?string $queueTable): DoctrineTransport
@@ -439,7 +453,7 @@ final class QueuedJobIdProviderTest extends TestCase
             $connection,
             new SendersLocator($routing, $transports),
             $routingOverwrite,
-            $logger ?? $this->createMock(LoggerInterface::class),
+            $logger ?? $this->createLoggerWithoutWarnings(),
         );
     }
 
