@@ -11,11 +11,14 @@ use Nosto\NostoIntegration\Search\Response\GraphQL\Filter\RangeSliderFilter;
 use Nosto\NostoIntegration\Search\Response\GraphQL\Filter\RatingFilter;
 use Nosto\NostoIntegration\Search\Response\GraphQL\Filter\Values\FilterValue;
 use Nosto\NostoIntegration\Search\Response\GraphQL\Filter\Values\FilterVisual;
+use Nosto\NostoIntegration\Storefront\Theme\ThemeOverrideInspector;
 use Nosto\NostoIntegration\Struct\Pagination;
 use Nosto\NostoIntegration\Traits\SearchResultHelper;
 use Nosto\NostoIntegration\Twig\Extension\NostoExtension;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
+use Psr\Log\LoggerInterface;
+use Psr\Log\NullLogger;
 use ReflectionClass;
 use ReflectionNamedType;
 use Shopware\Core\Content\Product\ProductCollection;
@@ -42,6 +45,7 @@ use Shopware\Storefront\Theme\StorefrontPluginConfiguration\StorefrontPluginConf
 use Shopware\Storefront\Theme\ThemeRuntimeConfig;
 use Shopware\Storefront\Theme\ThemeRuntimeConfigService;
 use Shopware\Storefront\Theme\Twig\ThemeInheritanceBuilder;
+use Symfony\Component\Cache\Adapter\ArrayAdapter;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\RequestStack;
 use Twig\Environment;
@@ -63,6 +67,8 @@ class ThemeTemplateOverrideTest extends TestCase
     private const PROPERTY_FILTER = self::COMPONENT . 'listing/filter/filter-property-select.html.twig';
 
     private const FILTER_PANEL = self::COMPONENT . 'listing/filter-panel.html.twig';
+
+    private const NOSTO_FILTER_ITEMS = self::COMPONENT . 'listing/nosto-filter-items.html.twig';
 
     private const SIDEBAR_FILTER = 'storefront/element/cms-element-sidebar-filter.html.twig';
 
@@ -146,6 +152,18 @@ class ThemeTemplateOverrideTest extends TestCase
         self::assertSame(2, substr_count($html, ' nosto-analytics="true"'));
         // One click listener per page, so the element for the script must not be part of a product
         self::assertStringNotContainsString('data-nosto-analytics', $html);
+    }
+
+    public function testListingIgnoresTheCategoryInTheUrl(): void
+    {
+        $context = $this->listingContext();
+        $context['app']['request']->attributes->remove('navigationId');
+        $context['app']['request']->query->set('navigationId', 'from-url');
+
+        $html = $this->render(self::LISTING, $context);
+
+        self::assertStringContainsString('category-id=""', $html);
+        self::assertStringNotContainsString('from-url', $html);
     }
 
     #[DataProvider('provideRoutes')]
@@ -431,12 +449,49 @@ class ThemeTemplateOverrideTest extends TestCase
         ];
 
         $html = $this->render(self::FILTER_PANEL, $context, [
-            self::FILTER_PANEL => '{% block nosto_integration_filter_panel_item_label_text %}'
+            self::NOSTO_FILTER_ITEMS => '{% block nosto_integration_filter_panel_item_label_text %}'
                 . '<b>THEME</b>{{ parent() }}{% endblock %}',
         ]);
 
         self::assertStringContainsString('<b>THEME</b>', $html);
         self::assertStringContainsString('id="facet-Red"', $html);
+    }
+
+    /**
+     * A theme that replaces the whole panel block keeps the Nosto filters with one include.
+     */
+    public function testThemePanelCanIncludeNostoFilters(): void
+    {
+        $context = $this->panelContext([
+            new LabelTextFilter('facet', 'Colour', 'colour', [new FilterValue('Red', 'Red', 3)]),
+        ]);
+        $panel = '{% block component_filter_panel_items %}<b>THEME</b>INCLUDE{% endblock %}';
+
+        $html = $this->render(self::FILTER_PANEL, $context, [
+            self::FILTER_PANEL => str_replace('INCLUDE', '', $panel),
+        ]);
+        self::assertStringContainsString('<b>THEME</b>', $html);
+        self::assertStringNotContainsString('id="facet-Red"', $html);
+
+        $html = $this->render(self::FILTER_PANEL, $context, [
+            self::FILTER_PANEL => str_replace(
+                'INCLUDE',
+                "{% sw_include '@NostoIntegration/" . self::NOSTO_FILTER_ITEMS . "' %}",
+                $panel,
+            ),
+        ]);
+        self::assertStringContainsString('<b>THEME</b>', $html);
+        self::assertStringContainsString('id="facet-Red"', $html);
+    }
+
+    public function testNostoFilterItemsAreEmptyWithoutNostoFilters(): void
+    {
+        [$twig] = $this->createTwig();
+
+        self::assertSame(
+            '',
+            trim($twig->render('@NostoIntegration/' . self::NOSTO_FILTER_ITEMS, $this->panelContext([]))),
+        );
     }
 
     public function testPanelRendersRangeAndRatingFilters(): void
@@ -589,6 +644,267 @@ class ThemeTemplateOverrideTest extends TestCase
         self::assertSame(1, substr_count($html, 'data-nosto-analytics="true"'));
     }
 
+    /**
+     * The script tracks clicks on Shopware's product boxes with these options when a theme removed the wrapper.
+     */
+    #[DataProvider('provideAnalyticsOptions')]
+    public function testBaseTemplateHasTheAnalyticsOptions(bool $nostoEnabled, string $route, ?string $options): void
+    {
+        $context = $this->baseContext($nostoEnabled) + [
+            'activeRoute' => $route,
+        ];
+        $context['app']['request']->attributes->set('_route', $route);
+        if ($route === 'frontend.search.page') {
+            // Search pages have no category. A value in the URL must not be used.
+            $context['app']['request']->attributes->remove('navigationId');
+            $context['app']['request']->query->set('navigationId', 'from-url');
+        }
+
+        $html = $this->render('storefront/base.html.twig', $context, [], [
+            'storefront/base.html.twig' => '{% block base_body_script %}{% endblock %}',
+        ]);
+
+        self::assertStringContainsString('<div hidden data-nosto-analytics="true"', $html);
+        if ($options === null) {
+            self::assertStringNotContainsString('data-nosto-analytics-options', $html);
+
+            return;
+        }
+
+        self::assertStringContainsString(
+            'data-nosto-analytics-options="' . htmlspecialchars($options, ENT_QUOTES) . '"',
+            $html,
+        );
+    }
+
+    /**
+     * @return iterable<string, array{0: bool, 1: string, 2: string|null}>
+     */
+    public static function provideAnalyticsOptions(): iterable
+    {
+        yield 'search' => [true, 'frontend.search.page', '{"dataSource":"search","categoryId":null}'];
+        yield 'category' => [true, 'frontend.navigation.page', '{"dataSource":"category","categoryId":"category-1"}'];
+        yield 'Nosto disabled' => [false, 'frontend.search.page', null];
+    }
+
+    /**
+     * @param array<string, string> $themeBlocks
+     * @param array<string, string> $themeTemplates
+     * @param list<string> $expected
+     */
+    #[DataProvider('provideThemeOverrides')]
+    public function testInspectorFindsLostBlocks(array $themeBlocks, array $themeTemplates, array $expected): void
+    {
+        [$twig] = $this->createTwig($themeBlocks, [], $themeTemplates);
+        $inspector = new ThemeOverrideInspector(
+            $twig,
+            new NamespaceHierarchyBuilder([]),
+            new ArrayAdapter(),
+            new NullLogger(),
+            $this->viewsOf(NostoIntegration::class),
+        );
+
+        $lost = array_map(
+            static fn (array $lostBlock): string => $lostBlock['template'] . ' ' . $lostBlock['block'],
+            $inspector->findLostBlocks(['TestTheme']),
+        );
+
+        self::assertSame($expected, $lost);
+    }
+
+    /**
+     * @return iterable<string, array{0: array<string, string>, 1: array<string, string>, 2: list<string>}>
+     */
+    public static function provideThemeOverrides(): iterable
+    {
+        $listing = '@TestTheme/' . self::LISTING;
+
+        yield 'block with parent()' => [
+            [
+                self::LISTING => '{% block element_product_listing_box %}<b>{{ parent() }}</b>{% endblock %}',
+            ],
+            [],
+            [],
+        ];
+        yield 'block without parent()' => [
+            [
+                self::LISTING => '{% block element_product_listing_box %}<b></b>{% endblock %}',
+            ],
+            [],
+            [$listing . ' element_product_listing_box'],
+        ];
+        yield 'outer block without the Nosto block' => [
+            [
+                self::LISTING => '{% block element_product_listing_col %}<b></b>{% endblock %}',
+            ],
+            [],
+            [$listing . ' element_product_listing_box'],
+        ];
+        yield 'outer block that keeps the Nosto block' => [
+            [
+                self::LISTING => '{% block element_product_listing_col %}<b>{% block element_product_listing_box %}'
+                                . '{{ parent() }}{% endblock %}</b>{% endblock %}',
+            ],
+            [],
+            [],
+        ];
+        yield 'outer block with parent()' => [
+            [
+                self::LISTING => '{% block element_product_listing_row %}<b>{{ parent() }}</b>{% endblock %}',
+            ],
+            [],
+            [],
+        ];
+        yield 'filter panel without parent()' => [
+            [
+                self::FILTER_PANEL => '{% block component_filter_panel_items %}<b></b>{% endblock %}',
+            ],
+            [],
+            ['@TestTheme/' . self::FILTER_PANEL . ' component_filter_panel_items'],
+        ];
+        yield 'filter panel that includes the Nosto filters' => [
+            [
+                self::FILTER_PANEL => '{% block component_filter_panel_items %}<b>{% sw_include '
+                                    . "'@NostoIntegration/" . self::NOSTO_FILTER_ITEMS . "' %}</b>{% endblock %}",
+            ],
+            [],
+            [],
+        ];
+        yield 'filter panel that includes the Nosto filters with include()' => [
+            [
+                self::FILTER_PANEL => '{% block component_filter_panel_items %}<b>{{ include('
+                                    . "'@NostoIntegration/" . self::NOSTO_FILTER_ITEMS . "') }}</b>{% endblock %}",
+            ],
+            [],
+            [],
+        ];
+        yield 'filter panel that includes the Nosto filters with sw_include()' => [
+            [
+                self::FILTER_PANEL => '{% block component_filter_panel_items %}<b>{{ sw_include('
+                                    . "'@NostoIntegration/" . self::NOSTO_FILTER_ITEMS . "') }}</b>{% endblock %}",
+            ],
+            [],
+            [],
+        ];
+        yield 'filter panel that includes the Nosto filters with a name made at runtime' => [
+            [
+                self::FILTER_PANEL => '{% block component_filter_panel_items %}<b>{{ include('
+                                    . "'@NostoIntegration/' ~ name) }}</b>{% endblock %}",
+            ],
+            [],
+            ['@TestTheme/' . self::FILTER_PANEL . ' component_filter_panel_items'],
+        ];
+        yield 'filter panel that includes a template Nosto only extends' => [
+            [
+                self::FILTER_PANEL => '{% block component_filter_panel_items %}<b>{% sw_include '
+                                    . "'@NostoIntegration/" . self::LISTING . "' %}</b>{% endblock %}",
+            ],
+            [],
+            ['@TestTheme/' . self::FILTER_PANEL . ' component_filter_panel_items'],
+        ];
+        yield 'outer block that renders the Nosto block with block()' => [
+            [
+                self::LISTING => '{% block element_product_listing_col %}'
+                                . "<b>{{ block('element_product_listing_box') }}</b>{% endblock %}",
+            ],
+            [],
+            [],
+        ];
+        yield 'nested Nosto block without parent()' => [
+            [
+                self::PROPERTY_FILTER => '{% block component_filter_multi_select_list_item %}{{ parent() }}{% endblock %}'
+                                        . '{% block component_filter_property_select_preview %}<b></b>{% endblock %}',
+            ],
+            [],
+            ['@TestTheme/' . self::PROPERTY_FILTER . ' component_filter_property_select_preview'],
+        ];
+        yield 'outer Nosto block without parent() is reported once' => [
+            [
+                self::PROPERTY_FILTER => '{% block component_filter_multi_select_list_item %}<b></b>{% endblock %}',
+            ],
+            [],
+            ['@TestTheme/' . self::PROPERTY_FILTER . ' component_filter_multi_select_list_item'],
+        ];
+        yield 'template without sw_extends' => [
+            [],
+            [
+                self::LISTING => '<b></b>',
+            ],
+            [$listing . ' element_product_listing_box'],
+        ];
+    }
+
+    public function testInspectorOnlyChecksNamespacesAboveNosto(): void
+    {
+        $inspector = (new ReflectionClass(ThemeOverrideInspector::class))->newInstanceWithoutConstructor();
+
+        self::assertSame(
+            ['TestTheme', 'ParentTheme'],
+            $inspector->getNamespacesAboveNosto(
+                array_keys($this->buildHierarchy(['@Storefront', '@Plugins', '@ParentTheme', '@TestTheme'])),
+            ),
+        );
+        self::assertSame(
+            [],
+            $inspector->getNamespacesAboveNosto(
+                array_keys($this->buildHierarchy(['@Storefront', '@Plugins', '@TestTheme', '@NostoIntegration'])),
+            ),
+        );
+    }
+
+    public function testInspectorLogsOncePerTemplateOrder(): void
+    {
+        [$twig] = $this->createTwig([
+            self::LISTING => '{% block element_product_listing_box %}<b></b>{% endblock %}',
+        ]);
+        $hierarchy = $this->createMock(TemplateNamespaceHierarchyBuilderInterface::class);
+        $hierarchy->method('buildNamespaceHierarchy')->willReturn($this->buildHierarchy(null));
+        // The test environment has no routing or currency extensions, so some core templates cannot be parsed
+        $warnings = [];
+        $logger = $this->createMock(LoggerInterface::class);
+        $logger->method('warning')->willReturnCallback(static function (string $message) use (&$warnings): void {
+            $warnings[] = $message;
+        });
+
+        $inspector = new ThemeOverrideInspector(
+            $twig,
+            new NamespaceHierarchyBuilder([$hierarchy]),
+            new ArrayAdapter(),
+            $logger,
+            $this->viewsOf(NostoIntegration::class),
+        );
+        $inspector->warnAboutLostBlocks('channel-1_theme-1');
+        $inspector->warnAboutLostBlocks('channel-1_theme-1');
+        // Another sales channel with the same template order
+        $inspector->warnAboutLostBlocks('channel-2_theme-1');
+
+        $lostBlockWarnings = array_filter(
+            $warnings,
+            static fn (string $message): bool => str_contains($message, 'replaces block'),
+        );
+        self::assertCount(1, $lostBlockWarnings);
+        self::assertStringContainsString('element_product_listing_box', (string) reset($lostBlockWarnings));
+    }
+
+    public function testInspectorBuildsTheTemplateOrderOncePerScope(): void
+    {
+        $hierarchy = $this->createMock(TemplateNamespaceHierarchyBuilderInterface::class);
+        $hierarchy->expects(self::exactly(2))
+            ->method('buildNamespaceHierarchy')
+            ->willReturn($this->buildHierarchy(['@Storefront', '@Plugins', '@TestTheme', '@NostoIntegration']));
+
+        $inspector = new ThemeOverrideInspector(
+            $this->createTwig()[0],
+            new NamespaceHierarchyBuilder([$hierarchy]),
+            new ArrayAdapter(),
+            new NullLogger(),
+            $this->viewsOf(NostoIntegration::class),
+        );
+        $inspector->warnAboutLostBlocks('channel-1_theme-1');
+        $inspector->warnAboutLostBlocks('channel-1_theme-1');
+        $inspector->warnAboutLostBlocks('channel-2_theme-1');
+    }
+
     public function testSidebarFilterIsShownForNostoResultsAndCanBeOverridden(): void
     {
         $context = $this->nostoFilterContext() + [
@@ -639,11 +955,27 @@ class ThemeTemplateOverrideTest extends TestCase
         array $themeBlocks = [],
         array $coreTemplates = [],
     ): string {
+        [$twig, $finder] = $this->createTwig($themeBlocks, $coreTemplates);
+
+        return $twig->render($finder->find('@Storefront/' . $template), $context);
+    }
+
+    /**
+     * @param array<string, string> $themeBlocks blocks of theme templates that extend Shopware's
+     * @param array<string, string> $coreTemplates replace Shopware's own templates
+     * @param array<string, string> $themeTemplates whole theme templates
+     * @return array{0: Environment, 1: TemplateFinder}
+     */
+    private function createTwig(array $themeBlocks = [], array $coreTemplates = [], array $themeTemplates = []): array
+    {
         $theme = [
             '@TestTheme/' . self::COMPONENT . 'product/card/box.html.twig' => 'BOX',
             '@TestTheme/' . self::COMPONENT . 'sorting.html.twig' => '',
             '@TestTheme/storefront/utilities/icon.html.twig' => '',
             '@TestTheme/storefront/utilities/alert.html.twig' => '{{ content }}',
+            // Shopware resolves sw_include when it compiles a template, and PHP keeps compiled templates for the
+            // whole run. The theme always extends this template, so the compiled panel always includes the theme's.
+            '@TestTheme/' . self::NOSTO_FILTER_ITEMS => "{% sw_extends '@NostoIntegration/" . self::NOSTO_FILTER_ITEMS . "' %}",
         ];
         foreach ($themeBlocks as $path => $blocks) {
             $theme['@TestTheme/' . $path] = "{% sw_extends '@Storefront/" . $path . "' %}" . $blocks;
@@ -651,6 +983,10 @@ class ThemeTemplateOverrideTest extends TestCase
 
         foreach ($coreTemplates as $path => $source) {
             $theme['@Storefront/' . $path] = $source;
+        }
+
+        foreach ($themeTemplates as $path => $source) {
+            $theme['@TestTheme/' . $path] = $source;
         }
 
         $files = new FilesystemLoader();
@@ -680,7 +1016,7 @@ class ThemeTemplateOverrideTest extends TestCase
 
         $twig->addExtension((new ReflectionClass(NostoExtension::class))->newInstanceWithoutConstructor());
 
-        return $twig->render($finder->find('@Storefront/' . $template), $context);
+        return [$twig, $finder];
     }
 
     /**
@@ -773,10 +1109,9 @@ class ThemeTemplateOverrideTest extends TestCase
      */
     private function baseContext(bool $nostoEnabled = true): array
     {
-        $request = Request::create('https://shop.test/search?search=shirt', 'GET', [
-            'navigationId' => 'category-1',
-        ]);
+        $request = Request::create('https://shop.test/search?search=shirt');
         $request->attributes->set('_route', 'frontend.search.page');
+        $request->attributes->set('navigationId', 'category-1');
 
         return [
             'app' => [

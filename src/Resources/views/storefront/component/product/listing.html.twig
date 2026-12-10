@@ -9,7 +9,7 @@
              data-source="{{ '.search.' in app.request.attributes.get('_route') ? 'search' : 'category' }}"
              product-number="{{ product.productNumber }}"
              product-id="{{ product.id }}"
-             category-id="{{ app.request.get('navigationId') }}"
+             category-id="{{ app.request.attributes.get('navigationId') }}"
              nosto-analytics="true">
             {{ parent() }}
         </div>

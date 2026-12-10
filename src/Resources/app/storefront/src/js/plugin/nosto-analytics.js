@@ -1,16 +1,65 @@
 export default class NostoAnalytics extends window.PluginBaseClass {
+    static options = {
+        // Set on listing pages where Nosto handles the results. Used for product boxes without the tracking wrapper.
+        dataSource: null,
+        categoryId: null,
+    };
+
     init() {
         this.attachClickEvent();
     }
 
-    async trackProductClick(product) {
-        const sessionId = this.getCookie('2c.cId');
-        const productData = {
-            dataSource: product.getAttribute('data-source'),
-            productNumber: product.getAttribute('product-number'),
-            productId: product.getAttribute('product-id'),
-            categoryId: product.getAttribute('category-id'),
+    getTrackedProduct(target) {
+        const wrapper = target.closest('[nosto-analytics="true"]');
+
+        if (wrapper) {
+            return {
+                element: wrapper,
+                data: {
+                    dataSource: wrapper.getAttribute('data-source'),
+                    productNumber: wrapper.getAttribute('product-number'),
+                    productId: wrapper.getAttribute('product-id'),
+                    categoryId: wrapper.getAttribute('category-id'),
+                },
+            };
+        }
+
+        // A theme replaced the block with the wrapper. Shopware's product box still has the product id.
+        if (!this.options.dataSource) {
+            return null;
+        }
+
+        const box = target.closest('.product-box[data-product-information]');
+
+        if (!box || !box.closest('.cms-element-product-listing-wrapper')) {
+            return null;
+        }
+
+        let productId = null;
+        try {
+            productId = JSON.parse(box.getAttribute('data-product-information'))?.id ?? null;
+        } catch {
+            return null;
+        }
+
+        if (!productId) {
+            return null;
+        }
+
+        return {
+            element: box,
+            data: {
+                dataSource: this.options.dataSource,
+                // The server looks the number up when it needs it
+                productNumber: null,
+                productId,
+                categoryId: this.options.categoryId,
+            },
         };
+    }
+
+    async trackProductClick(productData) {
+        const sessionId = this.getCookie('2c.cId');
         const searchQuery = document.querySelector('.nosto_search_term')?.textContent?.trim()
             || new URLSearchParams(window.location.search).get('search');
         const category = document.querySelector('.nosto_category')?.querySelector('.category_string')?.textContent?.trim() || window.location.pathname;
@@ -20,8 +69,8 @@ export default class NostoAnalytics extends window.PluginBaseClass {
 
         const trackingType = searchQuery ? 'search' : category ? 'category' : 'unknown';
 
-        if (!sessionId || !productData.dataSource || !productData.productNumber || !productData.productId) {
-            throw new Error('Missing required attributes: dataSource, productNumber, 2c.cId, or productId');
+        if (!sessionId || !productData.dataSource || !productData.productId) {
+            throw new Error('Missing required attributes: dataSource, 2c.cId, or productId');
         }
 
         const body = {
@@ -46,6 +95,8 @@ export default class NostoAnalytics extends window.PluginBaseClass {
 
         let response = await fetch(apiRoute, {
             method: 'POST',
+            // The click usually opens the product page, which would cancel a normal request
+            keepalive: true,
             headers: {
                 'Content-Type': 'application/json',
                 'X-Requested-With': 'XMLHttpRequest',
@@ -63,6 +114,7 @@ export default class NostoAnalytics extends window.PluginBaseClass {
             if (newUrl) {
                 response = await fetch(newUrl, {
                     method: 'POST',
+                    keepalive: true,
                     headers: {
                         'Content-Type': 'application/json',
                         'X-Requested-With': 'XMLHttpRequest',
@@ -81,18 +133,18 @@ export default class NostoAnalytics extends window.PluginBaseClass {
 
     attachClickEvent() {
         document.addEventListener('click', async (event) => {
-            const product = event.target.closest('[nosto-analytics="true"]');
+            const product = this.getTrackedProduct(event.target);
 
             if (!product) return;
-            if (product.hasAttribute('data-tracking-in-progress')) return;
+            if (product.element.hasAttribute('data-tracking-in-progress')) return;
 
-            product.setAttribute('data-tracking-in-progress', 'true');
+            product.element.setAttribute('data-tracking-in-progress', 'true');
             try {
-                await this.trackProductClick(product);
+                await this.trackProductClick(product.data);
             } catch (error) {
                 console.error('Error tracking product:', error);
             }
-            product.removeAttribute('data-tracking-in-progress');
+            product.element.removeAttribute('data-tracking-in-progress');
         }, true);
     }
 

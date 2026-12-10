@@ -32,8 +32,13 @@
         } %}
         <div hidden data-nosto-configuration="true" data-nosto-configuration-options="{{ configurationOptions|json_encode }}"></div>
         <div hidden data-nosto-abtests="true"></div>
-        {# Handles the clicks on all products, so it must exist only once per page #}
-        <div hidden data-nosto-analytics="true"></div>
+        {# Handles the clicks on all products, so it must exist only once per page.
+           The options let it track clicks on Shopware's product boxes when a theme removed the tracking wrapper. #}
+        <div hidden data-nosto-analytics="true"
+            {%- if context.context.extensions.nostoService.enabled %} data-nosto-analytics-options="{{ {
+                dataSource: '.search.' in app.request.attributes.get('_route') ? 'search' : 'category',
+                categoryId: app.request.attributes.get('navigationId'),
+            }|json_encode }}"{% endif %}></div>
         <div hidden data-nosto-preview="true"></div>
     {% endblock %}
 
