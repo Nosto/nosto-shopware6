@@ -1,6 +1,7 @@
 import FilterPropertySelectPlugin from 'src/plugin/listing/filter-property-select.plugin';
 import DomAccess from 'src/helper/dom-access.helper';
 import Iterator from 'src/helper/iterator.helper';
+import markFilterReady from '../../helper/filter-readiness.helper';
 import resetInfiniteScrollingState from '../../helper/infinite-scrolling-compat.helper';
 
 /**
@@ -10,6 +11,11 @@ import resetInfiniteScrollingState from '../../helper/infinite-scrolling-compat.
  * value-related logic here reads checkbox.value instead of checkbox.id.
  */
 export default class NostoFilterPropertySelectPlugin extends FilterPropertySelectPlugin {
+    _init() {
+        super._init();
+        markFilterReady(this.el);
+    }
+
     getValues() {
         const checkedCheckboxes =
             DomAccess.querySelectorAll(this.el, `${this.options.checkboxSelector}:checked`, false);
