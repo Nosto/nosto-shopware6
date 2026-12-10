@@ -9,6 +9,7 @@ use Nosto\Model\Signup\Account;
 use Nosto\NostoIntegration\Decorator\Storefront\Framework\Cookie\NostoCookieProvider;
 use Nosto\NostoIntegration\Model\ConfigProvider;
 use Nosto\NostoIntegration\Model\Nosto\Entity\Helper\ProductHelper;
+use Nosto\NostoIntegration\Search\Request\FacetResponseCache;
 use Nosto\NostoIntegration\Search\Request\SessionParamsProvider;
 use Nosto\NostoIntegration\Search\Response\GraphQL\GraphQLResponseParser;
 use Nosto\NostoIntegration\Service\FilterPayloadService;
@@ -24,6 +25,11 @@ use Symfony\Component\HttpFoundation\Request;
 
 abstract class AbstractRequestHandler
 {
+    /**
+     * Page size of the request that only fetches the facet list.
+     */
+    public const FACETS_ONLY_LIMIT = 0;
+
     protected readonly FilterHandler $filterHandler;
 
     protected readonly SessionParamsProvider $sessionParamsProvider;
@@ -33,6 +39,7 @@ abstract class AbstractRequestHandler
         protected readonly SortingHandlerService $sortingHandlerService,
         protected readonly Logger $logger,
         protected readonly FilterPayloadService $filterPayloadService,
+        protected readonly ?FacetResponseCache $facetResponseCache = null,
     ) {
         $this->filterHandler = new FilterHandler($this->filterPayloadService);
         $this->sessionParamsProvider = new SessionParamsProvider($this->logger);
@@ -167,6 +174,31 @@ abstract class AbstractRequestHandler
         );
     }
 
+    protected function executeRequest(
+        Request $request,
+        SearchOperation $searchOperation,
+        ?int $limit,
+    ): SearchResult {
+        $searchOperation->setResponseTimeout(3);
+        $searchOperation->setConnectTimeout(3);
+
+        // Only the facets-only request is cached. Results requests always go to Nosto.
+        $nostoResponse = $limit === self::FACETS_ONLY_LIMIT && $this->facetResponseCache
+            ? $this->facetResponseCache->fetch($searchOperation)
+            : $searchOperation->executeSw();
+
+        if (empty($searchOperation->getVariables()['filter'])) {
+            $data = json_decode($nostoResponse[0]);
+            $data->data->search->products->hits = [];
+            $request->attributes->set('nostoAPIResult', json_encode($data));
+            $request->attributes->set('isInitialSearch', true);
+        }
+
+        $this->updateAbTestsCookie($request, $nostoResponse[1]->getAbTests());
+
+        return $nostoResponse[1];
+    }
+
     protected function getSearchOperation(
         Request $request,
         Criteria $criteria,
@@ -252,7 +284,9 @@ abstract class AbstractRequestHandler
         SearchOperation $searchOperation,
         ?int $limit,
     ): void {
-        $searchOperation->setFrom($criteria->getOffset() ?? 0);
+        // Facets do not depend on the page, so every page shares one cached facet response.
+        $from = $limit === self::FACETS_ONLY_LIMIT ? 0 : ($criteria->getOffset() ?? 0);
+        $searchOperation->setFrom($from);
         $searchOperation->setSize($limit ?? $criteria->getLimit());
     }
 
