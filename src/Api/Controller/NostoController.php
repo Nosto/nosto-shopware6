@@ -13,6 +13,7 @@ use Nosto\NostoIntegration\Model\MockOperation\MockMarketingPermission;
 use Nosto\NostoIntegration\Model\MockOperation\MockSearchOperation;
 use Nosto\NostoIntegration\Model\MockOperation\MockUpsertProduct;
 use Nosto\NostoIntegration\Model\Nosto\Entity\Product\CachedProvider;
+use Nosto\NostoIntegration\Search\Request\FacetResponseCache;
 use Nosto\Request\Api\Token as NostoToken;
 use Shopware\Core\Framework\Context;
 use Shopware\Core\Framework\Validation\DataBag\RequestDataBag;
@@ -81,6 +82,7 @@ class NostoController extends AbstractController
     public function clearCache(): JsonResponse
     {
         $this->cache->clear(CachedProvider::CACHE_PREFIX);
+        $this->cache->clear(FacetResponseCache::CACHE_PREFIX);
         return new JsonResponse();
     }
 
