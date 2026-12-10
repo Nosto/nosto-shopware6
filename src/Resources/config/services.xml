@@ -336,7 +336,20 @@
             </call>
         </service>
 
+        <service id="Nosto\NostoIntegration\Storefront\Theme\ThemeOverrideInspector">
+            <argument key="$twig" type="service" id="twig"/>
+            <argument key="$namespaceHierarchyBuilder" type="service" id="Shopware\Core\Framework\Adapter\Twig\NamespaceHierarchy\NamespaceHierarchyBuilder"/>
+            <argument key="$cache" type="service" id="cache.object"/>
+            <argument key="$logger" type="service" id="monolog.logger.nosto_integration"/>
+        </service>
+
+        <service id="Nosto\NostoIntegration\Subscriber\ThemeOverrideSubscriber">
+            <tag name="kernel.event_subscriber"/>
+        </service>
+
         <service id="Nosto\NostoIntegration\Api\Controller\NostoAnalyticsTrackingController" public="true">
+            <argument key="$productRepository" type="service" id="sales_channel.product.repository"/>
+            <argument key="$logger" type="service" id="monolog.logger.nosto_integration"/>
             <call method="setContainer">
                 <argument type="service" id="service_container"/>
             </call>

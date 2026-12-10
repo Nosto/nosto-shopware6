@@ -208,11 +208,11 @@ All paths are relative to `Resources/views/storefront`.
 | `base.html.twig`                                     | `base_body_script`                                                                              | Adds tagging and scripts after `parent()`                                         |
 | `layout/meta.html.twig`                              | `layout_head_javascript_router`                                                                 | Adds routes after `parent()`                                                      |
 | `layout/header/actions/cart-widget.html.twig`        | `layout_header_actions_cart_widget`                                                             | Adds cart and customer tagging after `parent()`                                   |
-| `component/product/listing.html.twig`                | `element_product_listing_box`                                                                   | Wraps `parent()` in an element with click tracking data                           |
+| `component/product/listing.html.twig`                | `element_product_listing_row`, `element_product_listing_box`                                    | Adds the listing's tracking data before `parent()`, and wraps each product box in an element with click tracking data |
 | `component/listing/filter/filter-range.html.twig`    | `component_filter_range`, `component_filter_range_container`                                    | Adds slider options and the slider element around `parent()`                      |
 | `page/search/index.html.twig`                        | `page_search_headline_text`                                                                     | Replaces the headline text when Nosto returned results                            |
 | `element/cms-element-sidebar-filter.html.twig`       | `element_sidebar_filter`                                                                        | Shows the filters although Nosto results have no Shopware aggregations            |
-| `component/listing/filter-panel.html.twig`           | `component_filter_panel_items`                                                                  | Renders Nosto filters when there are any, otherwise `parent()`                    |
+| `component/listing/filter-panel.html.twig`           | `component_filter_panel_items`                                                                  | Includes `nosto-filter-items.html.twig` when there are Nosto filters, otherwise `parent()` |
 | `component/listing/filter/filter-property-select.html.twig` | `component_filter_multi_select_list_item` and the blocks in it                           | Renders Nosto filter options, otherwise `parent()`                                |
 
 <a name="template-overrides-rules"></a>
@@ -224,7 +224,19 @@ All paths are relative to `Resources/views/storefront`.
   from there.
 * To change how a Nosto filter is rendered, override `nosto_integration_filter_panel_item_label_text`,
   `nosto_integration_filter_panel_item_range` or `nosto_integration_filter_panel_item_rating` in
-  `component/listing/filter-panel.html.twig`.
+  `component/listing/nosto-filter-items.html.twig`.
+* A theme that replaces `component_filter_panel_items` keeps the Nosto filters by including them. The template
+  renders nothing when there are no Nosto filters:
+
+  ```twig
+  {% sw_include '@NostoIntegration/storefront/component/listing/nosto-filter-items.html.twig' %}
+  ```
+
+The plugin checks the theme on storefront pages when the Nosto account is enabled or Nosto handles the search or
+category listing. When a theme replaces one of the blocks above without `parent()` (or, in
+`component_filter_panel_items`, without including `nosto-filter-items.html.twig` with a fixed name), it logs a warning
+in the Nosto log once a day for each theme setup. Pages served from the HTTP cache are not checked;
+`bin/console cache:clear` runs the check again.
 
 <a name="template-overrides-limitations"></a>
 ## Known limitations
@@ -236,9 +248,14 @@ wins and the Nosto part is missing:
 
 * `base_body_script`, `layout_head_javascript_router`, `layout_header_actions_cart_widget`: tagging and scripts are
   missing, so Nosto does not work correctly.
-* `element_product_listing_box`: product clicks are not tracked. Results and their order are not affected.
+* `element_product_listing_row`: clicks on product boxes without the tracking wrapper are not tracked, because the
+  source of the results shown is unknown.
+* `element_product_listing_box`: product clicks are tracked from Shopware's product box instead, an element with the
+  class `product-box` and the attribute `data-product-information` inside `.cms-element-product-listing-wrapper`.
+  Without them, or without the element that `element_product_listing_row` adds, product clicks are not tracked. Results and their order are not affected.
 * `element_sidebar_filter`: the filters are hidden if the theme keeps Shopware's check for aggregations.
-* `component_filter_panel_items`: Nosto filters are not shown.
+* `component_filter_panel_items`: Nosto filters are not shown, unless the theme includes
+  `component/listing/nosto-filter-items.html.twig`.
 * `component_filter_range`: the filter has number inputs instead of the slider.
 * `component_filter_range_container`: the script needs the element with the class `nosto--range-slider`. Without it the
   range filter does not work.

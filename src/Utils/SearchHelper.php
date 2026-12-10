@@ -47,6 +47,12 @@ class SearchHelper
             return $nostoService->enable();
         }
 
+        // A disabled account turns off search and category merchandising too, also when the tokens are still set.
+        // Preview above still works, so merchants can try Nosto before they turn the account on.
+        if (!$configProvider->isAccountEnabled($channelId, $languageId)) {
+            return $nostoService->disable();
+        }
+
         if (
             (!$isNavigationPage && !$configProvider->isSearchEnabled($channelId, $languageId)) ||
             ($isNavigationPage && !$configProvider->isNavigationEnabled($channelId, $languageId))
@@ -123,29 +129,38 @@ class SearchHelper
     {
         try {
             $value = $request->cookies->get('nosto_ab_tests');
-            if (!$value) {
+            if (!is_string($value) || $value === '') {
                 return [];
             }
-            $cookieValue = json_decode($value, false);
-            if (!$cookieValue) {
+            $cookieValue = json_decode($value, true);
+            if (!is_array($cookieValue)) {
                 return [];
             }
             $attributions = [];
 
             foreach ($cookieValue as $abTest) {
-                $id = is_object($abTest) ? $abTest->id : $abTest['id'];
-                $variationId = is_object($abTest)
-                    ? $abTest->activeVariation->id
-                    : $abTest['activeVariation']['id'];
+                // Visitors can change the cookie, so skip entries that do not have the expected shape
+                $id = self::getAbTestId(is_array($abTest) ? ($abTest['id'] ?? null) : null);
+                $variation = is_array($abTest) ? ($abTest['activeVariation'] ?? null) : null;
+                $variationId = self::getAbTestId(is_array($variation) ? ($variation['id'] ?? null) : null);
 
-                if ($id && $variationId) {
+                if ($id !== null && $variationId !== null) {
                     $attributions[] = new AbTestAttribution($id, $variationId);
                 }
             }
 
             return $attributions;
-        } catch (\Exception $e) {
+        } catch (\Throwable) {
             return [];
         }
+    }
+
+    private static function getAbTestId(mixed $value): ?string
+    {
+        if (is_int($value)) {
+            return (string) $value;
+        }
+
+        return is_string($value) && $value !== '' ? $value : null;
     }
 }
