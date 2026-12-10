@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Nosto\NostoIntegration\Service;
 
 use Doctrine\DBAL\Connection;
+use Doctrine\DBAL\Schema\Schema;
 use Nosto\NostoIntegration\Async\CategorySyncMessage;
 use Nosto\NostoIntegration\Async\ExchangeRateSyncMessage;
 use Nosto\NostoIntegration\Async\MarketingPermissionSyncMessage;
@@ -31,6 +32,8 @@ class QueuedJobIdProvider
     private const FAILED_QUEUE = 'failed';
 
     private const JOB_MESSAGE_NAMESPACE = 'Nosto\\NostoIntegration\\Async\\';
+
+    private const PLAIN_TABLE_NAME = '/^[A-Za-z0-9_]+\z/';
 
     /**
      * Messages of child jobs, with the job type they create. Marketing permission messages are not queued by default.
@@ -64,22 +67,13 @@ class QueuedJobIdProvider
     }
 
     /**
-     * The queued messages can only be read when every queued Nosto child job message goes to a Doctrine transport.
+     * The queued messages can only be read when every queued Nosto child job message goes to a Doctrine transport
+     * whose table can be read.
      */
     public function isAvailable(): bool
     {
         try {
-            $hasTransport = false;
-            foreach ($this->findTransportsByJobType() as $transports) {
-                foreach ($transports as $transport) {
-                    if (!$transport instanceof DoctrineTransport) {
-                        return false;
-                    }
-                    $hasTransport = true;
-                }
-            }
-
-            return $hasTransport;
+            return $this->findQueueTables() !== [];
         } catch (Throwable $e) {
             $this->logger->warning(
                 sprintf('Unable to find the transport of the queued Nosto job messages: %s', $e->getMessage()),
@@ -117,31 +111,68 @@ class QueuedJobIdProvider
      */
     public function getJobIds(): array
     {
+        $tables = $this->findQueueTables();
+        if ($tables === []) {
+            throw new RuntimeException('The queued Nosto messages are not stored in a table that can be read.');
+        }
+
         $jobIds = [];
-        $messages = $this->connection->iterateAssociative(
-            'SELECT `headers`, `body` FROM `messenger_messages` '
-            . 'WHERE `queue_name` <> :failedQueue AND `headers` LIKE :needle',
-            [
-                'failedQueue' => self::FAILED_QUEUE,
-                'needle' => '%NostoIntegration%',
-            ],
-        );
+        foreach ($tables as $table) {
+            $messages = $this->connection->iterateAssociative(
+                'SELECT `headers`, `body` FROM `' . $table . '` '
+                . 'WHERE `queue_name` <> :failedQueue AND `headers` LIKE :needle',
+                [
+                    'failedQueue' => self::FAILED_QUEUE,
+                    'needle' => '%NostoIntegration%',
+                ],
+            );
 
-        foreach ($messages as $message) {
-            if (!$this->isJobMessage((string) $message['headers'])) {
-                continue;
-            }
+            foreach ($messages as $message) {
+                if (!$this->isJobMessage((string) $message['headers'])) {
+                    continue;
+                }
 
-            preg_match_all('/"jobId"\s*:\s*"([0-9a-fA-F]{32})"/', (string) $message['body'], $matches);
-            if ($matches[1] === []) {
-                throw new RuntimeException('Unable to read the job id of a queued Nosto message.');
-            }
-            foreach ($matches[1] as $jobId) {
-                $jobIds[strtolower($jobId)] = true;
+                preg_match_all('/"jobId"\s*:\s*"([0-9a-fA-F]{32})"/', (string) $message['body'], $matches);
+                if ($matches[1] === []) {
+                    throw new RuntimeException('Unable to read the job id of a queued Nosto message.');
+                }
+                foreach ($matches[1] as $jobId) {
+                    $jobIds[strtolower($jobId)] = true;
+                }
             }
         }
 
         return $jobIds;
+    }
+
+    /**
+     * The tables of the Doctrine transports the queued Nosto messages go to. Empty when any of them goes to another
+     * transport, or to a table this connection cannot read, so the caller falls back to the time-based check.
+     *
+     * @return list<string>
+     */
+    private function findQueueTables(): array
+    {
+        $tables = [];
+        foreach ($this->findTransportsByJobType() as $transports) {
+            foreach ($transports as $transport) {
+                if (!$transport instanceof DoctrineTransport) {
+                    return [];
+                }
+
+                // A Doctrine transport adds its table to the schema only when it uses this connection.
+                $schema = new Schema();
+                $transport->configureSchema($schema, $this->connection, static fn (): bool => false);
+                $transportTables = $schema->getTables();
+                $table = count($transportTables) === 1 ? reset($transportTables)->getName() : null;
+                if ($table === null || preg_match(self::PLAIN_TABLE_NAME, $table) !== 1) {
+                    return [];
+                }
+                $tables[$table] = true;
+            }
+        }
+
+        return array_map('strval', array_keys($tables));
     }
 
     /**

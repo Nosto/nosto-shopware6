@@ -5,7 +5,9 @@ declare(strict_types=1);
 namespace Nosto\NostoIntegration\Tests\Unit\Service;
 
 use ArrayIterator;
+use Closure;
 use Doctrine\DBAL\Connection;
+use Doctrine\DBAL\Schema\Schema;
 use Nosto\NostoIntegration\Async\OrderSyncMessage;
 use Nosto\NostoIntegration\Async\ProductSyncMessage;
 use Nosto\NostoIntegration\Model\Operation\CategorySyncHandler;
@@ -192,6 +194,96 @@ final class QueuedJobIdProviderTest extends TestCase
         self::assertFalse($provider->isAvailable());
     }
 
+    public function testGetJobIdsReadsTheTableTheDoctrineTransportUses(): void
+    {
+        $connection = $this->createMock(Connection::class);
+        $connection->expects($this->once())
+            ->method('iterateAssociative')
+            ->with($this->stringContains('FROM `custom_queue`'))
+            ->willReturn(new ArrayIterator([]));
+
+        $provider = $this->createProvider($connection, queueTable: 'custom_queue');
+
+        self::assertTrue($provider->isAvailable());
+        self::assertSame([], $provider->getJobIds());
+    }
+
+    public function testIsNotAvailableWhenTheDoctrineTransportUsesAnotherConnection(): void
+    {
+        $connection = $this->createMock(Connection::class);
+        $connection->expects($this->never())->method('iterateAssociative');
+        $provider = $this->createProvider($connection, queueTable: null);
+
+        self::assertFalse($provider->isAvailable());
+
+        $this->expectException(RuntimeException::class);
+        $provider->getJobIds();
+    }
+
+    #[DataProvider('unsafeTableNameProvider')]
+    public function testIsNotAvailableWhenTheQueueTableNameIsNotAPlainName(string $tableName): void
+    {
+        $connection = $this->createMock(Connection::class);
+        $connection->expects($this->never())->method('iterateAssociative');
+        $provider = $this->createProvider($connection, queueTable: $tableName);
+
+        self::assertFalse($provider->isAvailable());
+    }
+
+    /**
+     * @return iterable<string, array{string}>
+     */
+    public static function unsafeTableNameProvider(): iterable
+    {
+        yield 'other database' => ['other_db.queue'];
+        yield 'backtick' => ['x`; DROP TABLE product; --'];
+        yield 'trailing newline' => ["messenger_messages\n"];
+    }
+
+    public function testGetJobIdsReadsEveryTableOfTheTransportsOnce(): void
+    {
+        $tables = [];
+        $connection = $this->createMock(Connection::class);
+        $connection->expects($this->exactly(2))
+            ->method('iterateAssociative')
+            ->willReturnCallback(static function (string $query) use (&$tables): ArrayIterator {
+                preg_match('/FROM `([^`]+)`/', $query, $matches);
+                $tables[] = $matches[1] ?? '';
+
+                return new ArrayIterator([]);
+            });
+        $provider = $this->createProvider(
+            $connection,
+            routingOverwrite: [
+                OrderSyncMessage::class => ['async', 'low_priority'],
+                ProductSyncMessage::class => 'low_priority',
+            ],
+            queueTable: 'messenger_messages',
+            lowPriorityTable: 'low_priority_messages',
+        );
+
+        $provider->getJobIds();
+
+        self::assertSame(['messenger_messages', 'low_priority_messages'], $tables);
+    }
+
+    public function testATableSharedByTwoTransportsIsReadOnce(): void
+    {
+        $connection = $this->createMock(Connection::class);
+        $connection->expects($this->once())
+            ->method('iterateAssociative')
+            ->with($this->stringContains('FROM `messenger_messages`'))
+            ->willReturn(new ArrayIterator([]));
+        $provider = $this->createProvider(
+            $connection,
+            routingOverwrite: [
+                OrderSyncMessage::class => ['async', 'low_priority'],
+            ],
+        );
+
+        $provider->getJobIds();
+    }
+
     public function testJobTypesThatGoToTheSameTransportShareAGroup(): void
     {
         self::assertSame(
@@ -326,9 +418,27 @@ final class QueuedJobIdProviderTest extends TestCase
     }
 
     /**
-     * @param array<string, list<string>> $routing
-     * @param array<string, string|list<string>|null> $routingOverwrite
+     * A Doctrine transport that only reports its table for the plugin's own connection, like Symfony's does.
      */
+    private function createDoctrineTransport(Connection $connection, ?string $queueTable): DoctrineTransport
+    {
+        $transport = $this->createMock(DoctrineTransport::class);
+        $transport->method('configureSchema')->willReturnCallback(
+            static function (Schema $schema, Connection $forConnection, Closure $isSameDatabase) use (
+                $connection,
+                $queueTable,
+            ): void {
+                self::assertSame($connection, $forConnection);
+                self::assertFalse($isSameDatabase(static fn (): int => 0));
+                if ($queueTable !== null) {
+                    $schema->createTable($queueTable);
+                }
+            },
+        );
+
+        return $transport;
+    }
+
     private function createProvider(
         Connection $connection,
         array $routing = [
@@ -337,12 +447,15 @@ final class QueuedJobIdProviderTest extends TestCase
         array $routingOverwrite = [],
         ?LoggerInterface $logger = null,
         ?ParameterBag $parameterBag = null,
+        ?string $queueTable = 'messenger_messages',
+        ?string $lowPriorityTable = null,
     ): QueuedJobIdProvider {
-        $doctrineTransport = $this->createMock(DoctrineTransport::class);
+        $doctrineTransport = $this->createDoctrineTransport($connection, $queueTable);
+        $lowPriorityTransport = $this->createDoctrineTransport($connection, $lowPriorityTable ?? $queueTable);
         $rabbitMqTransport = $this->createMock(TransportInterface::class);
         $transports = new ServiceLocator([
             'async' => static fn (): DoctrineTransport => $doctrineTransport,
-            'low_priority' => static fn (): DoctrineTransport => $doctrineTransport,
+            'low_priority' => static fn (): DoctrineTransport => $lowPriorityTransport,
             'rabbitmq' => static fn (): TransportInterface => $rabbitMqTransport,
         ]);
 
