@@ -10,6 +10,7 @@ use Nosto\NostoIntegration\Api\Route\NostoSyncRoute;
 use Nosto\NostoIntegration\Model\Config\NostoConfigService;
 use Nosto\NostoIntegration\Model\ConfigProvider;
 use Nosto\NostoIntegration\Model\Nosto\Entity\Product\CachedProvider;
+use Nosto\NostoIntegration\Search\Request\FacetResponseCache;
 use Nosto\NostoIntegration\Service\FilterPayloadStore;
 use Nosto\NostoIntegration\Utils\Logger\ContextHelper;
 use Psr\Log\LoggerInterface;
@@ -49,6 +50,7 @@ class DailyProductSyncScheduledTaskHandler extends ScheduledTaskHandler
         if ($this->isTimeToRunJob()) {
             try {
                 $this->cache->clear(CachedProvider::CACHE_PREFIX);
+                $this->cache->clear(FacetResponseCache::CACHE_PREFIX);
                 // Here we have context-less process
                 $this->nostoSyncRoute->fullCatalogSync(new Request(), new Context(new SystemSource()));
                 $this->configService->set(

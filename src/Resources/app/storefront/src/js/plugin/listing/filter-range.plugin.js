@@ -1,6 +1,7 @@
 import deepmerge from 'deepmerge';
 import DomAccess from 'src/helper/dom-access.helper';
 import FilterRange from 'src/plugin/listing/filter-range.plugin';
+import markFilterReady from '../../helper/filter-readiness.helper';
 import resetInfiniteScrollingState from '../../helper/infinite-scrolling-compat.helper';
 import { escapeHtml, escapeSanitizedHtml } from '../../helper/escape-html.helper';
 
@@ -15,6 +16,11 @@ export default class NostoFilterSliderRange extends FilterRange {
         decimalPlaces: 2,
         shouldExtend: false,
     });
+
+    _init() {
+        super._init();
+        markFilterReady(this.el);
+    }
 
     init() {
         if (!this.options.shouldExtend) {
