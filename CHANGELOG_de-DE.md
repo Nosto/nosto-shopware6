@@ -1,3 +1,8 @@
+# 6.2.0
+* Neu: Die Nosto-Suchantwort, die ausschließlich Facetten enthält, für 5 Minuten zwischenspeichern, um die Anzahl der API-Aufrufe auf gefilterten Kategorie- und Suchseiten zu reduzieren
+* Fix: Synchronisierungsaufträge, deren Nachrichten in Nicht-Doctrine-Warteschlangen wie RabbitMQ verloren gegangen sind, werden nun als fehlgeschlagen markiert, sodass neue Synchronisierungen wieder starten können
+* Fix: Bereichs- und Eigenschaftsfilter sind nach dem Laden der Seite in Shopware 6.7.14+ nicht mehr deaktiviert
+
 # 6.1.39
 * Fix: Behebt Abstürze der Storefront-Suche und korrigiert die Trefferzahl bei einseitigen Suchergebnissen, wenn Shopware Nosto-Treffer herausfiltert.
 
