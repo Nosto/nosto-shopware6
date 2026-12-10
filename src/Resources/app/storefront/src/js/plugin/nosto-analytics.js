@@ -1,10 +1,4 @@
 export default class NostoAnalytics extends window.PluginBaseClass {
-    static options = {
-        // Set on listing pages where Nosto handles the results. Used for product boxes without the tracking wrapper.
-        dataSource: null,
-        categoryId: null,
-    };
-
     init() {
         this.attachClickEvent();
     }
@@ -25,13 +19,15 @@ export default class NostoAnalytics extends window.PluginBaseClass {
         }
 
         // A theme replaced the block with the wrapper. Shopware's product box still has the product id.
-        if (!this.options.dataSource) {
-            return null;
-        }
-
         const box = target.closest('.product-box[data-product-information]');
 
         if (!box || !box.closest('.cms-element-product-listing-wrapper')) {
+            return null;
+        }
+
+        const listing = this.getListingData(box);
+
+        if (!listing.dataSource) {
             return null;
         }
 
@@ -49,12 +45,24 @@ export default class NostoAnalytics extends window.PluginBaseClass {
         return {
             element: box,
             data: {
-                dataSource: this.options.dataSource,
+                dataSource: listing.dataSource,
                 // The server looks the number up when it needs it
                 productNumber: null,
                 productId,
-                categoryId: this.options.categoryId,
+                categoryId: listing.categoryId,
             },
+        };
+    }
+
+    getListingData(box) {
+        // Shopware replaces the listing when shoppers filter, sort or change the page, and the results can switch
+        // between Nosto and Shopware. The element in the listing is replaced with them, so it matches the results.
+        const listing = box.closest('.cms-element-product-listing')?.querySelector('[data-nosto-listing="true"]');
+
+        // Without the element, the source of the results shown is unknown, so the click is not tracked
+        return {
+            dataSource: listing?.getAttribute('data-source') || null,
+            categoryId: listing?.getAttribute('category-id') || null,
         };
     }
 

@@ -162,7 +162,7 @@ class ThemeTemplateOverrideTest extends TestCase
 
         $html = $this->render(self::LISTING, $context);
 
-        self::assertStringContainsString('category-id=""', $html);
+        self::assertSame(3, substr_count($html, 'category-id=""'));
         self::assertStringNotContainsString('from-url', $html);
     }
 
@@ -174,7 +174,12 @@ class ThemeTemplateOverrideTest extends TestCase
 
         $html = $this->render(self::LISTING, $context);
 
-        self::assertSame(2, substr_count($html, 'data-source="' . $source . '"'));
+        // Each product box and the element in the listing row
+        self::assertSame(3, substr_count($html, 'data-source="' . $source . '"'));
+        self::assertMatchesRegularExpression(
+            '/<div hidden data-nosto-listing="true"\s+data-source="' . $source . '"/',
+            $html,
+        );
     }
 
     /**
@@ -205,6 +210,9 @@ class ThemeTemplateOverrideTest extends TestCase
 
         self::assertSame(2, substr_count($html, 'BOX'));
         self::assertStringNotContainsString('nosto-analytics', $html);
+        // The element stays, so click tracking knows that Shopware handles the results after an AJAX update
+        self::assertStringContainsString('<div hidden data-nosto-listing="true"></div>', $html);
+        self::assertStringNotContainsString('data-source', $html);
     }
 
     /**
@@ -645,46 +653,22 @@ class ThemeTemplateOverrideTest extends TestCase
     }
 
     /**
-     * The script tracks clicks on Shopware's product boxes with these options when a theme removed the wrapper.
+     * The tracking data of product boxes without the wrapper comes from the listing, which AJAX updates replace.
+     * Data on the page would describe the first results only.
      */
-    #[DataProvider('provideAnalyticsOptions')]
-    public function testBaseTemplateHasTheAnalyticsOptions(bool $nostoEnabled, string $route, ?string $options): void
+    public function testBaseTemplateHasNoListingData(): void
     {
-        $context = $this->baseContext($nostoEnabled) + [
-            'activeRoute' => $route,
+        $context = $this->baseContext() + [
+            'activeRoute' => 'frontend.navigation.page',
         ];
-        $context['app']['request']->attributes->set('_route', $route);
-        if ($route === 'frontend.search.page') {
-            // Search pages have no category. A value in the URL must not be used.
-            $context['app']['request']->attributes->remove('navigationId');
-            $context['app']['request']->query->set('navigationId', 'from-url');
-        }
+        $context['app']['request']->attributes->set('_route', 'frontend.navigation.page');
 
         $html = $this->render('storefront/base.html.twig', $context, [], [
             'storefront/base.html.twig' => '{% block base_body_script %}{% endblock %}',
         ]);
 
-        self::assertStringContainsString('<div hidden data-nosto-analytics="true"', $html);
-        if ($options === null) {
-            self::assertStringNotContainsString('data-nosto-analytics-options', $html);
-
-            return;
-        }
-
-        self::assertStringContainsString(
-            'data-nosto-analytics-options="' . htmlspecialchars($options, ENT_QUOTES) . '"',
-            $html,
-        );
-    }
-
-    /**
-     * @return iterable<string, array{0: bool, 1: string, 2: string|null}>
-     */
-    public static function provideAnalyticsOptions(): iterable
-    {
-        yield 'search' => [true, 'frontend.search.page', '{"dataSource":"search","categoryId":null}'];
-        yield 'category' => [true, 'frontend.navigation.page', '{"dataSource":"category","categoryId":"category-1"}'];
-        yield 'Nosto disabled' => [false, 'frontend.search.page', null];
+        self::assertStringContainsString('<div hidden data-nosto-analytics="true"></div>', $html);
+        self::assertStringNotContainsString('data-nosto-analytics-options', $html);
     }
 
     /**
@@ -802,6 +786,31 @@ class ThemeTemplateOverrideTest extends TestCase
             [],
             ['@TestTheme/' . self::FILTER_PANEL . ' component_filter_panel_items'],
         ];
+        yield 'filter panel that includes another Nosto template' => [
+            [
+                self::FILTER_PANEL => '{% block component_filter_panel_items %}<b>{% sw_include '
+                                    . "'@NostoIntegration/storefront/component/nosto-integration/search-tagging.html.twig' %}"
+                                    . '</b>{% endblock %}',
+            ],
+            [],
+            ['@TestTheme/' . self::FILTER_PANEL . ' component_filter_panel_items'],
+        ];
+        yield 'outer filter panel block that includes the Nosto filters' => [
+            [
+                self::FILTER_PANEL => '{% block component_filter_panel %}<b>{% sw_include '
+                                    . "'@NostoIntegration/" . self::NOSTO_FILTER_ITEMS . "' %}</b>{% endblock %}",
+            ],
+            [],
+            [],
+        ];
+        yield 'listing row that includes the Nosto filters' => [
+            [
+                self::LISTING => '{% block element_product_listing_row %}<b>{% sw_include '
+                                . "'@NostoIntegration/" . self::NOSTO_FILTER_ITEMS . "' %}</b>{% endblock %}",
+            ],
+            [],
+            [$listing . ' element_product_listing_row'],
+        ];
         yield 'outer block that renders the Nosto block with block()' => [
             [
                 self::LISTING => '{% block element_product_listing_col %}'
@@ -830,7 +839,8 @@ class ThemeTemplateOverrideTest extends TestCase
             [
                 self::LISTING => '<b></b>',
             ],
-            [$listing . ' element_product_listing_box'],
+            // The listing row encloses the product box, so only the row is reported
+            [$listing . ' element_product_listing_row'],
         ];
     }
 

@@ -1,5 +1,16 @@
 {% sw_extends '@Storefront/storefront/component/product/listing.html.twig' %}
 
+{# Shopware replaces this part of the listing when shoppers filter, sort or change the page, so the element always
+   describes the results shown. Click tracking reads it for product boxes without the tracking wrapper. #}
+{% block element_product_listing_row %}
+    <div hidden data-nosto-listing="true"
+        {%- if context.context.extensions.nostoService.enabled %}
+         data-source="{{ '.search.' in app.request.attributes.get('_route') ? 'search' : 'category' }}"
+         category-id="{{ app.request.attributes.get('navigationId') }}"
+        {%- endif %}></div>
+    {{ parent() }}
+{% endblock %}
+
 {# The wrapper only carries the data for click tracking. "display: contents" keeps it out of the layout. #}
 {% block element_product_listing_box %}
     {% if not context.context.extensions.nostoService.enabled %}

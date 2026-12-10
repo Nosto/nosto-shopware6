@@ -33,6 +33,13 @@ class ThemeOverrideInspector
 
     private const CACHE_LIFETIME = 86400;
 
+    /**
+     * Nosto templates that render the Nosto part of a block, so a theme can include them instead of calling parent()
+     */
+    private const RESTORING_TEMPLATES = [
+        'component_filter_panel_items' => ['storefront/component/listing/nosto-filter-items.html.twig'],
+    ];
+
     public function __construct(
         private readonly Environment $twig,
         private readonly NamespaceHierarchyBuilder $namespaceHierarchyBuilder,
@@ -243,9 +250,10 @@ class ThemeOverrideInspector
                 continue;
             }
 
-            if ($this->containsNode($blocks[$name], ParentExpression::class) || $this->includesNostoTemplate(
-                $blocks[$name],
-            )) {
+            if (
+                $this->containsNode($blocks[$name], ParentExpression::class)
+                || $this->includesRestoringTemplate($blocks[$name], $block)
+            ) {
                 continue;
             }
 
@@ -364,13 +372,18 @@ class ThemeOverrideInspector
     }
 
     /**
-     * A theme can include one of Nosto's own templates in its block, such as nosto-filter-items.html.twig. Templates
-     * that only extend one of Shopware's do not count.
+     * A theme can include the Nosto template that renders the Nosto part of the block, such as
+     * nosto-filter-items.html.twig for component_filter_panel_items. Other Nosto templates do not restore the block.
      */
-    private function includesNostoTemplate(Node $node): bool
+    private function includesRestoringTemplate(Node $node, string $block): bool
     {
+        $templates = self::RESTORING_TEMPLATES[$block] ?? [];
+        if ($templates === []) {
+            return false;
+        }
+
         foreach ($node as $child) {
-            if ($child instanceof IncludeNode && $this->isNostoOnlyTemplate($child->getNode('expr'))) {
+            if ($child instanceof IncludeNode && $this->isTemplate($child->getNode('expr'), $templates)) {
                 return true;
             }
 
@@ -378,12 +391,12 @@ class ThemeOverrideInspector
             if (
                 $child instanceof FunctionExpression
                 && in_array($child->getAttribute('name'), ['include', 'sw_include'], true)
-                && $this->isNostoOnlyTemplate($this->getFirstArgument($child))
+                && $this->isTemplate($this->getFirstArgument($child), $templates)
             ) {
                 return true;
             }
 
-            if ($this->includesNostoTemplate($child)) {
+            if ($this->includesRestoringTemplate($child, $block)) {
                 return true;
             }
         }
@@ -400,23 +413,21 @@ class ThemeOverrideInspector
         return null;
     }
 
-    private function isNostoOnlyTemplate(?Node $expression): bool
+    /**
+     * @param list<string> $templates
+     */
+    private function isTemplate(?Node $expression, array $templates): bool
     {
         if (!$expression instanceof ConstantExpression) {
             return false;
         }
 
         // sw_include resolves the name while parsing, so it can name a theme's copy of Nosto's template
-        if (!preg_match('#^@[^/]+/(storefront/[^.][\w/.-]*)$#', (string) $expression->getAttribute('value'), $match)) {
+        if (!preg_match('#^@[^/]+/(storefront/.+)$#', (string) $expression->getAttribute('value'), $match)) {
             return false;
         }
 
-        if (str_contains($match[1], '..')) {
-            return false;
-        }
-
-        return is_file($this->viewsDirectory . '/' . $match[1])
-            && !$this->twig->getLoader()->exists('@Storefront/' . $match[1]);
+        return in_array($match[1], $templates, true);
     }
 
     /**
