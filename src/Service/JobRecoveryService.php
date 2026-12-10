@@ -88,7 +88,8 @@ class JobRecoveryService
         try {
             return $this->failOrphanedJobs();
         } catch (Throwable $e) {
-            $this->logger->warning(sprintf('Unable to recover orphaned Nosto jobs: %s', $e->getMessage()));
+            // Only the error type: a transport error message can contain the full DSN, including a password.
+            $this->logger->warning(sprintf('Unable to recover orphaned Nosto jobs (%s).', $e::class));
 
             return 0;
         }
