@@ -8,6 +8,7 @@ use Composer\InstalledVersions;
 use Monolog\Logger;
 use Nosto\NostoIntegration\Decorator\Storefront\Framework\Cookie\NostoCookieProvider;
 use Nosto\NostoIntegration\Model\ConfigProvider;
+use Nosto\NostoIntegration\Search\Request\FacetResponseCache;
 use Nosto\NostoIntegration\Search\Request\Handler\AbstractRequestHandler;
 use Nosto\NostoIntegration\Search\Request\Handler\NavigationRequestHandler;
 use Nosto\NostoIntegration\Search\Request\Handler\SearchRequestHandler;
@@ -24,7 +25,7 @@ use Throwable;
 
 class SearchService
 {
-    private const FILTER_REQUEST_LIMIT = 0;
+    private const FILTER_REQUEST_LIMIT = AbstractRequestHandler::FACETS_ONLY_LIMIT;
 
     /**
      * Query parameters used by Shopware listings that are never Nosto filter ids.
@@ -48,6 +49,7 @@ class SearchService
         private readonly Logger $logger,
         private readonly EntityRepository $categoryRepository,
         private readonly FilterPayloadService $filterPayloadService,
+        private readonly ?FacetResponseCache $facetResponseCache = null,
     ) {
     }
 
@@ -173,6 +175,7 @@ class SearchService
             $this->sortingHandlerService,
             $this->logger,
             $this->filterPayloadService,
+            $this->facetResponseCache,
         );
     }
 
@@ -184,6 +187,7 @@ class SearchService
             $this->logger,
             $this->filterPayloadService,
             $this->categoryRepository,
+            $this->facetResponseCache,
         );
     }
 
