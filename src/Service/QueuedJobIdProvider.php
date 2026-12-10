@@ -75,8 +75,9 @@ class QueuedJobIdProvider
         try {
             return $this->findQueueTables() !== [];
         } catch (Throwable $e) {
+            // Only the error type: a transport error message can contain the full DSN, including a password.
             $this->logger->warning(
-                sprintf('Unable to find the transport of the queued Nosto job messages: %s', $e->getMessage()),
+                sprintf('Unable to find the transport of the queued Nosto job messages (%s).', $e::class),
             );
 
             return false;
