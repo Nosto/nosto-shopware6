@@ -1,3 +1,8 @@
+# 5.3.0
+* New: Cache the facets-only Nosto search response for 5 minutes to reduce API calls on filtered category and search pages
+* Fix: Sync jobs stuck on lost messages on non-Doctrine queues such as RabbitMQ are now marked as failed, so new syncs can start again
+* Fix: Range and property filters are no longer stuck disabled after page load on Shopware 6.7.14+
+
 # 5.2.37
 * Fix: Prevent storefront search crashes and correct single-page result counts when Shopware filters out Nosto hits.
 
