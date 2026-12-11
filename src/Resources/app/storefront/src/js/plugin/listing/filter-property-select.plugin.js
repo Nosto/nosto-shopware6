@@ -3,12 +3,14 @@ import DomAccess from 'src/helper/dom-access.helper';
 import Iterator from 'src/helper/iterator.helper';
 import markFilterReady from '../../helper/filter-readiness.helper';
 import resetInfiniteScrollingState from '../../helper/infinite-scrolling-compat.helper';
+import { escapeHtml } from '../../helper/escape-html.helper';
 
 /**
  * The DOM id of each checkbox is prefixed with the facet id to stay unique across
  * filters that share option values (e.g. "Black" in colour and material). The raw
  * option value lives in the value attribute, so unlike the parent plugin, all
- * value-related logic here reads checkbox.value instead of checkbox.id.
+ * value-related logic here reads the value attribute instead of checkbox.id. Themes
+ * can render Shopware's checkbox, which has no value attribute and the value as id.
  */
 export default class NostoFilterPropertySelectPlugin extends FilterPropertySelectPlugin {
     _init() {
@@ -24,7 +26,7 @@ export default class NostoFilterPropertySelectPlugin extends FilterPropertySelec
 
         if (checkedCheckboxes) {
             Iterator.iterate(checkedCheckboxes, (checkbox) => {
-                selection.push(checkbox.value);
+                selection.push(this._getCheckboxValue(checkbox));
             });
         } else {
             selection = [];
@@ -48,10 +50,10 @@ export default class NostoFilterPropertySelectPlugin extends FilterPropertySelec
         if (activeCheckboxes) {
             Iterator.iterate(activeCheckboxes, (checkbox) => {
                 labels.push({
-                    label: checkbox.dataset.label,
-                    id: checkbox.value,
-                    previewHex: checkbox.dataset.previewHex,
-                    previewImageUrl: checkbox.dataset.previewImageUrl,
+                    label: escapeHtml(checkbox.dataset.label),
+                    id: escapeHtml(this._getCheckboxValue(checkbox)),
+                    previewHex: escapeHtml(checkbox.dataset.previewHex),
+                    previewImageUrl: escapeHtml(checkbox.dataset.previewImageUrl),
                 });
             });
         } else {
@@ -80,7 +82,7 @@ export default class NostoFilterPropertySelectPlugin extends FilterPropertySelec
 
             if (checkboxEl) {
                 checkboxEl.checked = true;
-                this.selection.push(checkboxEl.value);
+                this.selection.push(this._getCheckboxValue(checkboxEl));
             }
         });
 
@@ -159,7 +161,7 @@ export default class NostoFilterPropertySelectPlugin extends FilterPropertySelec
                 return;
             }
 
-            if (activeItemIds.includes(checkbox.value)) {
+            if (activeItemIds.includes(this._getCheckboxValue(checkbox))) {
                 this.enableOption(checkbox);
             } else {
                 this.disableOption(checkbox);
@@ -189,8 +191,9 @@ export default class NostoFilterPropertySelectPlugin extends FilterPropertySelec
                 return;
             }
 
-            const count = Object.prototype.hasOwnProperty.call(counts, checkbox.value)
-                ? counts[checkbox.value]
+            const value = this._getCheckboxValue(checkbox);
+            const count = Object.prototype.hasOwnProperty.call(counts, value)
+                ? counts[value]
                 : 0;
             countEl.textContent = `(${count})`;
         });
@@ -200,8 +203,14 @@ export default class NostoFilterPropertySelectPlugin extends FilterPropertySelec
      * @private
      */
     _findCheckboxByValue(value) {
-        return this.el.querySelector(
-            `${this.options.checkboxSelector}[value="${CSS.escape(value)}"]`
-        );
+        return Array.from(this.el.querySelectorAll(this.options.checkboxSelector))
+            .find(checkbox => this._getCheckboxValue(checkbox) === value) ?? null;
+    }
+
+    /**
+     * @private
+     */
+    _getCheckboxValue(checkbox) {
+        return checkbox.hasAttribute('value') ? checkbox.value : checkbox.id;
     }
 }

@@ -32,6 +32,8 @@
         } %}
         <div hidden data-nosto-configuration="true" data-nosto-configuration-options="{{ configurationOptions|json_encode }}"></div>
         <div hidden data-nosto-abtests="true"></div>
+        {# Handles the clicks on all products, so it must exist only once per page #}
+        <div hidden data-nosto-analytics="true"></div>
         <div hidden data-nosto-preview="true"></div>
     {% endblock %}
 
