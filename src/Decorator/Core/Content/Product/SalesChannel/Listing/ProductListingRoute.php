@@ -17,14 +17,11 @@ use Psr\Log\LoggerInterface;
 use Shopware\Core\Content\Category\CategoryDefinition;
 use Shopware\Core\Content\Category\CategoryEntity;
 use Shopware\Core\Content\Product\Aggregate\ProductVisibility\ProductVisibilityDefinition;
-use Shopware\Core\Content\Product\Events\ProductListingResultEvent;
 use Shopware\Core\Content\Product\ProductEntity;
 use Shopware\Core\Content\Product\SalesChannel\Listing\AbstractProductListingRoute;
-use Shopware\Core\Content\Product\SalesChannel\Listing\Processor\CompositeListingProcessor;
 use Shopware\Core\Content\Product\SalesChannel\Listing\ProductListingResult;
 use Shopware\Core\Content\Product\SalesChannel\Listing\ProductListingRouteResponse;
 use Shopware\Core\Content\Product\SalesChannel\ProductAvailableFilter;
-use Shopware\Core\Content\Product\SalesChannel\Search\ResolvedCriteriaProductSearchRoute;
 use Shopware\Core\Content\ProductStream\Service\ProductStreamBuilderInterface;
 use Shopware\Core\Framework\DataAbstractionLayer\EntityRepository;
 use Shopware\Core\Framework\DataAbstractionLayer\Search\Criteria;
@@ -34,7 +31,6 @@ use Shopware\Core\Framework\Routing\RoutingException;
 use Shopware\Core\System\SalesChannel\Entity\SalesChannelRepository;
 use Shopware\Core\System\SalesChannel\SalesChannelContext;
 use Symfony\Component\HttpFoundation\Request;
-use Symfony\Contracts\EventDispatcher\EventDispatcherInterface;
 
 class ProductListingRoute extends AbstractProductListingRoute
 {
@@ -45,11 +41,9 @@ class ProductListingRoute extends AbstractProductListingRoute
         private readonly SalesChannelRepository $salesChannelProductRepository,
         private readonly EntityRepository $categoryRepository,
         private readonly ProductStreamBuilderInterface $productStreamBuilder,
-        private readonly CompositeListingProcessor $listingProcessor,
         private readonly ConfigProvider $configProvider,
         private readonly LoggerInterface $logger,
         private readonly Account\Provider $accountProvider,
-        private readonly EventDispatcherInterface $eventDispatcher,
     ) {
     }
 
@@ -108,8 +102,9 @@ class ProductListingRoute extends AbstractProductListingRoute
 
             $streamId = $this->extendCriteria($context, $criteria, $category);
 
-            $this->listingProcessor->prepare($request, $criteria, $context);
-
+            // The listing processors (prepare/process) and ProductListingResultEvent are run by Shopware's
+            // ResolveCriteriaProductListingRoute, which wraps this decorator. Running them here as well
+            // would process every listing twice.
             $productListing = ProductListingResult::createFrom(
                 $this->fetchProductsById($criteria, $context),
             );
@@ -125,16 +120,7 @@ class ProductListingRoute extends AbstractProductListingRoute
 
             $productListing->addCurrentFilter('navigationId', $categoryId);
             $productListing->setStreamId($streamId);
-
-            $this->listingProcessor->process($request, $productListing, $context);
-
-            $productListing->getAvailableSortings()->removeByKey(
-                ResolvedCriteriaProductSearchRoute::DEFAULT_SEARCH_SORT,
-            );
-
-            $this->eventDispatcher->dispatch(
-                new ProductListingResultEvent($request, $productListing, $context),
-            );
+            $productListing->setPage($this->getNostoResultPage($criteria, $request));
 
             $this->sendImpressionAnalytics($context, $productListing, $category, $request);
             return new ProductListingRouteResponse($productListing);
@@ -157,7 +143,7 @@ class ProductListingRoute extends AbstractProductListingRoute
         }
     }
 
-    private function sendImpressionAnalytics(
+    protected function sendImpressionAnalytics(
         SalesChannelContext $context,
         ProductListingResult $productListing,
         CategoryEntity $category,

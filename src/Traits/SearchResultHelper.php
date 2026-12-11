@@ -6,6 +6,8 @@ namespace Nosto\NostoIntegration\Traits;
 
 use Nosto\NostoIntegration\Struct\Pagination;
 use Shopware\Core\Content\Product\ProductEntity;
+use Shopware\Core\Content\Product\SalesChannel\Listing\ProductListingResult;
+use Shopware\Core\Content\Product\SalesChannel\Sorting\ProductSortingCollection;
 use Shopware\Core\Framework\Context;
 use Shopware\Core\Framework\DataAbstractionLayer\EntityCollection;
 use Shopware\Core\Framework\DataAbstractionLayer\Search\AggregationResult\AggregationResultCollection;
@@ -137,6 +139,38 @@ trait SearchResultHelper
         }
 
         return $sorted;
+    }
+
+    /**
+     * The page of the results Nosto returned, from the offset and limit of the Nosto request
+     * (stored by AbstractRequestHandler::setPagination()). The listing processors set the page on the
+     * result only after the Nosto route has returned, so it is not available from the result yet.
+     */
+    protected function getNostoResultPage(Criteria $criteria, Request $request): int
+    {
+        $pagination = $criteria->getExtension('nostoPagination');
+        if ($pagination instanceof Pagination
+            && $pagination->getOffset() !== null
+            && $pagination->getLimit() !== null
+            && $pagination->getLimit() > 0
+        ) {
+            return intdiv($pagination->getOffset(), $pagination->getLimit()) + 1;
+        }
+
+        return $this->getPage($request);
+    }
+
+    /**
+     * The available sortings are set on the result by the core sorting processor, which runs in the outer
+     * Resolve(d)Criteria route after the Nosto route returns. It copies them from the result criteria's
+     * "sortings" extension, so the sorting is removed there.
+     */
+    protected function removeAvailableSorting(ProductListingResult $productListing, string $key): void
+    {
+        $sortings = $productListing->getCriteria()->getExtension('sortings');
+        if ($sortings instanceof ProductSortingCollection) {
+            $sortings->removeByKey($key);
+        }
     }
 
     private function getPage(Request $request): int
