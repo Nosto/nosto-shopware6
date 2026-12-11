@@ -89,11 +89,6 @@ class NostoAnalyticsTrackingController extends AbstractController
             return $this->badRequest('Missing or invalid ' . $invalidField);
         }
 
-        // A category page can have a search term in its URL, so the category itself is optional
-        if ($data['dataSource'] === DataSource::SEARCH && !isset($data['query'])) {
-            return $this->badRequest('Missing query');
-        }
-
         try {
             if (!$this->configProvider->isAccountEnabled($channelId, $languageId)) {
                 return new JsonResponse(null, Response::HTTP_NO_CONTENT);
@@ -208,6 +203,11 @@ class NostoAnalyticsTrackingController extends AbstractController
 
         if (!in_array($data['dataSource'], [DataSource::SEARCH, DataSource::CATEGORY], true)) {
             return 'dataSource';
+        }
+
+        // Only search clicks need a query. Category clicks send one too when the page URL has a search term
+        if ($data['dataSource'] === DataSource::SEARCH && !isset($data['query'])) {
+            return 'query';
         }
 
         foreach (self::STRING_FIELDS as $field) {
