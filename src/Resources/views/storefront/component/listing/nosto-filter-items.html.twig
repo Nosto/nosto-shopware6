@@ -1,0 +1,60 @@
+{# Renders the Nosto filters of the current listing, and nothing if there are none.
+   A theme that replaces component_filter_panel_items can include this template to keep the Nosto filters. #}
+{% block nosto_integration_filter_panel_items %}
+    {% if page.listing.criteria.extensions.nostoFilters.filters %}
+        {% set filters = page.listing.criteria.extensions.nostoFilters.filters %}
+    {% elseif not (slot.data.listing.criteria.extensions.nostoFilters.filters) %}
+        {% set filters = page.searchResult.criteria.extensions.nostoFilters.filters %}
+    {% else %}
+        {% set filters = slot.data.listing.criteria.extensions.nostoFilters.filters %}
+    {% endif %}
+
+    {% if filters %}
+        {% for filter in filters %}
+            {% if filter is instanceof("\\Nosto\\NostoIntegration\\Search\\Response\\GraphQL\\Filter\\LabelTextFilter") %}
+                {% block nosto_integration_filter_panel_item_label_text %}
+                    {% sw_include '@Storefront/storefront/component/listing/filter/filter-property-select.html.twig' with {
+                        elements: filter.values,
+                        sidebar: sidebar,
+                        name: filter.id,
+                        displayName: filter.name,
+                        displayType: 'text',
+                        pluginSelector: 'filter-property-select',
+                        propertyName: filter.name
+                    } %}
+                {% endblock %}
+            {% endif %}
+
+            {% if filter is instanceof("\\Nosto\\NostoIntegration\\Search\\Response\\GraphQL\\Filter\\RangeSliderFilter") %}
+                {% block nosto_integration_filter_panel_item_range %}
+                    {% sw_include '@Storefront/storefront/component/listing/filter/filter-range.html.twig' with {
+                        sidebar: sidebar,
+                        name: filter.id,
+                        minKey: filter.minKey,
+                        maxKey: filter.maxKey,
+                        lowerBound: 0,
+                        displayName: filter.name,
+                        minInputValue: filter.min,
+                        maxInputValue: filter.max,
+                        propertyName: filter.name
+                    } %}
+                {% endblock %}
+            {% endif %}
+
+            {% if filter is instanceof("\\Nosto\\NostoIntegration\\Search\\Response\\GraphQL\\Filter\\RatingFilter") %}
+                {% block nosto_integration_filter_panel_item_rating %}
+                    {% sw_include '@Storefront/storefront/component/listing/filter/filter-rating-select.html.twig' with {
+                        elements: filter.values,
+                        maxPoints: filter.maxPoints,
+                        sidebar: sidebar,
+                        name: filter.id,
+                        hidden: filter.hidden,
+                        displayName: filter.name,
+                        pluginSelector: 'filter-rating-select',
+                        propertyName: filter.name
+                    } %}
+                {% endblock %}
+            {% endif %}
+        {% endfor %}
+    {% endif %}
+{% endblock %}
