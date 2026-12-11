@@ -17,10 +17,7 @@ use Nosto\NostoIntegration\Utils\SearchHelper;
 use Nosto\Operation\Search\AnalyticsSearchTrackingGraphql;
 use Psr\Log\LoggerInterface;
 use Shopware\Core\Content\Product\Aggregate\ProductVisibility\ProductVisibilityDefinition;
-use Shopware\Core\Content\Product\Events\ProductSearchResultEvent;
 use Shopware\Core\Content\Product\ProductEntity;
-use Shopware\Core\Content\Product\ProductEvents;
-use Shopware\Core\Content\Product\SalesChannel\Listing\Processor\CompositeListingProcessor;
 use Shopware\Core\Content\Product\SalesChannel\Listing\ProductListingResult;
 use Shopware\Core\Content\Product\SalesChannel\ProductAvailableFilter;
 use Shopware\Core\Content\Product\SalesChannel\Search\AbstractProductSearchRoute;
@@ -34,7 +31,6 @@ use Shopware\Core\Framework\Uuid\Uuid;
 use Shopware\Core\System\SalesChannel\Entity\SalesChannelRepository;
 use Shopware\Core\System\SalesChannel\SalesChannelContext;
 use Symfony\Component\HttpFoundation\Request;
-use Symfony\Contracts\EventDispatcher\EventDispatcherInterface;
 
 /**
  * @see \Shopware\Core\Content\Product\SalesChannel\Search\ProductSearchRoute
@@ -45,10 +41,8 @@ class ProductSearchRoute extends AbstractProductSearchRoute
 
     public function __construct(
         private readonly AbstractProductSearchRoute $decorated,
-        private readonly EventDispatcherInterface $eventDispatcher,
         private readonly ProductSearchBuilderInterface $searchBuilder,
         private readonly SalesChannelRepository $salesChannelProductRepository,
-        private readonly CompositeListingProcessor $listingProcessor,
         private readonly ConfigProvider $configProvider,
         private readonly LoggerInterface $logger,
         private readonly SortingHandlerService $sortingHandlerService,
@@ -106,12 +100,14 @@ class ProductSearchRoute extends AbstractProductSearchRoute
 
             $this->searchBuilder->build($request, $criteria, $context);
 
-            $this->listingProcessor->prepare($request, $criteria, $context);
-
+            // The listing processors (prepare/process) and ProductSearchResultEvent are run by Shopware's
+            // ResolvedCriteriaProductSearchRoute, which wraps this decorator. Running them here as well
+            // would process every search result twice.
             $result = $this->fetchProductsById($criteria, $context, $query, $request);
 
             $productListing = ProductListingResult::createFrom($result);
             $productListing->addCurrentFilter('search', $query);
+            $productListing->setPage($this->getNostoResultPage($criteria, $request));
 
             $this->sendImpressionAnalytics($context, $productListing, $request);
 
@@ -124,8 +120,6 @@ class ProductSearchRoute extends AbstractProductSearchRoute
                 return $this->decorated->load($originalRequest, $originalContext, $originalCriteria);
             }
 
-            $this->listingProcessor->process($request, $productListing, $context);
-
             $sort = $this->sortingHandlerService->getDefaultSortingKey(
                 'core.listing.defaultSearchResultSorting',
                 $context,
@@ -136,27 +130,14 @@ class ProductSearchRoute extends AbstractProductSearchRoute
 
             $sortingPriority = $this->sortingHandlerService->getNostoSortingPriority($context);
             if ($sort === RecommendationSortingHandler::MERCHANDISING_SORTING_KEY) {
-                $productListing->getAvailableSortings()->removeByKey(
-                    ResolvedCriteriaProductSearchRoute::DEFAULT_SEARCH_SORT,
-                );
+                $this->removeAvailableSorting($productListing, ResolvedCriteriaProductSearchRoute::DEFAULT_SEARCH_SORT);
             } elseif ($sort === ResolvedCriteriaProductSearchRoute::DEFAULT_SEARCH_SORT) {
-                $productListing->getAvailableSortings()->removeByKey(
-                    RecommendationSortingHandler::MERCHANDISING_SORTING_KEY,
-                );
+                $this->removeAvailableSorting($productListing, RecommendationSortingHandler::MERCHANDISING_SORTING_KEY);
             } elseif (!is_null($sortingPriority) && $sortingPriority >= 0) {
-                $productListing->getAvailableSortings()->removeByKey(
-                    ResolvedCriteriaProductSearchRoute::DEFAULT_SEARCH_SORT,
-                );
+                $this->removeAvailableSorting($productListing, ResolvedCriteriaProductSearchRoute::DEFAULT_SEARCH_SORT);
             } else {
-                $productListing->getAvailableSortings()->removeByKey(
-                    RecommendationSortingHandler::MERCHANDISING_SORTING_KEY,
-                );
+                $this->removeAvailableSorting($productListing, RecommendationSortingHandler::MERCHANDISING_SORTING_KEY);
             }
-
-            $this->eventDispatcher->dispatch(
-                new ProductSearchResultEvent($request, $productListing, $context),
-                ProductEvents::PRODUCT_SEARCH_RESULT,
-            );
 
             return new ProductSearchRouteResponse($productListing);
         } catch (RoutingException $e) {
@@ -176,7 +157,7 @@ class ProductSearchRoute extends AbstractProductSearchRoute
         }
     }
 
-    private function sendImpressionAnalytics(
+    protected function sendImpressionAnalytics(
         SalesChannelContext $context,
         ProductListingResult $productListing,
         Request $request,
