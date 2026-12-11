@@ -3,6 +3,7 @@ import DomAccess from 'src/helper/dom-access.helper';
 import FilterRange from 'src/plugin/listing/filter-range.plugin';
 import markFilterReady from '../../helper/filter-readiness.helper';
 import resetInfiniteScrollingState from '../../helper/infinite-scrolling-compat.helper';
+import { escapeHtml, escapeSanitizedHtml } from '../../helper/escape-html.helper';
 
 export default class NostoFilterSliderRange extends FilterRange {
     static options = deepmerge(FilterRange.options, {
@@ -39,14 +40,17 @@ export default class NostoFilterSliderRange extends FilterRange {
         this._sliderContainer = DomAccess.querySelector(this.el, this.options.sliderContainer);
         this._sliderContainer.prepend(this.slider);
 
+        const min = this._normalizePrecision(this.options.minInputValue);
+        // getMax() widens single value ranges, the upper handle has to start there as well,
+        // otherwise the untouched filter counts as a selected maximum
+        const max = this._normalizePrecision(this.getMax());
+
         const start = this._inputMin.value.length
             ? this._normalizePrecision(this._inputMin.value)
-            : this._normalizePrecision(this.options.minInputValue);
+            : min;
         const end = this._inputMax.value.length
             ? this._normalizePrecision(this._inputMax.value)
-            : this._normalizePrecision(this.options.maxInputValue);
-        const min = this._normalizePrecision(this.options.minInputValue);
-        const max = this._normalizePrecision(this.getMax());
+            : max;
 
         this.options.minInputValue = min;
         this.options.maxInputValue = max;
@@ -145,10 +149,20 @@ export default class NostoFilterSliderRange extends FilterRange {
      * @public
      */
     getLabels() {
-        if (!this.options.shouldExtend) {
-            return super.getLabels();
-        }
+        // Themes can replace the block that sets shouldExtend, Shopware's labels need escaping as well
+        const labels = this.options.shouldExtend ? this._getSliderLabels() : super.getLabels();
 
+        return labels.map(({ label, id }) => ({
+            label: escapeSanitizedHtml(label),
+            id: escapeHtml(id),
+        }));
+    }
+
+    /**
+     * @return {Array}
+     * @private
+     */
+    _getSliderLabels() {
         let labels = [];
 
         if (this._inputMin.value.length || this._inputMax.value.length) {
