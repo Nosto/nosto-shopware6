@@ -80,7 +80,7 @@ final class NostoAnalyticsTrackingControllerTest extends TestCase
         yield 'search without a query' => [[
             'dataSource' => 'search',
             'trackingType' => 'search',
-        ], 'Missing query'];
+        ], 'Missing or invalid query'];
     }
 
     #[DataProvider('provideSearchTypes')]
