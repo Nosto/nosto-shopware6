@@ -30,9 +30,9 @@ class NostoListingProcessor extends AbstractListingProcessor
 
     public function prepare(Request $request, Criteria $criteria, SalesChannelContext $context): void
     {
-        // The composite listing processor runs twice per search request: once from the core
-        // ResolvedCriteriaProductSearchRoute and once from this plugin's route decorators.
-        // Both passes use identical parameters, so the second Nosto API round trip is skipped.
+        // Shopware's resolving listing/search routes run the composite listing processor once per
+        // request. If anything prepares the same request again, the second Nosto API round trip
+        // is skipped, as it would use identical parameters.
         if ($request->attributes->get(self::PREPARED_ATTRIBUTE)) {
             return;
         }
