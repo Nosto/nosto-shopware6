@@ -126,7 +126,9 @@ final class CategoryWrittenEventTest extends TestCase
         $success = null;
         $event = $this->writeEvent($categoryId, $context, $success);
         $command = $this->createMock(WriteCommand::class);
-        $command->method('hasField')->with('parent_id')->willReturn(true);
+        $command->method('hasField')->willReturnCallback(
+            static fn (string $field): bool => $field === 'parent_id',
+        );
         $command->method('getDecodedPrimaryKey')->willReturn([
             'id' => $categoryId,
         ]);
@@ -181,6 +183,38 @@ final class CategoryWrittenEventTest extends TestCase
 
         self::assertSame([
             [EventsWriter::DYNAMIC_CATEGORY_PRODUCT_STREAM_ENTITY_NAME, $descendantStreamId, $context],
+        ], $calls);
+    }
+
+    public function testWritesCategoryProductAssignmentEventWhenAssignmentTypeChanges(): void
+    {
+        $context = Context::createDefaultContext();
+        $categoryId = Uuid::randomHex();
+        $success = null;
+        $event = $this->writeEvent($categoryId, $context, $success);
+        $command = $this->createMock(WriteCommand::class);
+        $command->method('hasField')->willReturnCallback(
+            static fn (string $field): bool => $field === 'product_assignment_type',
+        );
+        $command->method('getDecodedPrimaryKey')->willReturn([
+            'id' => $categoryId,
+        ]);
+        $event->method('getCommandsForEntity')
+            ->with(CategoryDefinition::ENTITY_NAME)
+            ->willReturn([$command]);
+
+        $calls = [];
+        $listener = new CategoryWrittenEvent(
+            $this->recordingEventsWriter($calls),
+            $this->categoryRepository([[], []], $categoryId, $context),
+        );
+
+        $listener->beforeCategoryWrite($event);
+        self::assertNotNull($success);
+        $success();
+
+        self::assertSame([
+            [EventsWriter::CATEGORY_PRODUCT_ASSIGNMENT_ENTITY_NAME, $categoryId, $context],
         ], $calls);
     }
 

@@ -23,6 +23,8 @@ class EventsWriter
 
     public const DYNAMIC_CATEGORY_PRODUCT_STREAM_ENTITY_NAME = 'dynamic_category_product_stream';
 
+    public const CATEGORY_PRODUCT_ASSIGNMENT_ENTITY_NAME = 'category_product_assignment';
+
     public const EXCHANGE_RATE_ENTITY_NAME = 'exchange_rate';
 
     public function __construct(
