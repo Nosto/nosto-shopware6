@@ -73,6 +73,15 @@
             <argument key="$logger" type="service" id="monolog.logger.nosto_integration"/>
         </service>
 
+        <service id="Nosto\NostoIntegration\Model\Operation\AffectedCategoryProductsSyncHandler">
+            <tag name="nosto.job_handler" code="nosto-integration-affected-category-products-sync"/>
+
+            <argument key="$productRepository" type="service" id="product.repository"/>
+            <argument key="$accountProvider" type="service" id="Nosto\NostoIntegration\Model\Nosto\Account\Provider"/>
+            <argument key="$productHelper" type="service"
+                      id="Nosto\NostoIntegration\Model\Nosto\Entity\Helper\ProductHelper"/>
+        </service>
+
         <service id="Nosto\NostoIntegration\Model\Operation\ExchangeRateSyncHandler">
             <tag name="nosto.job_handler" code="nosto-integration-exchange-rate-sync"/>
 

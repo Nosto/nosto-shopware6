@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Nosto\NostoIntegration\Tests\Unit\Model\Operation;
 
+use Nosto\NostoIntegration\Async\AffectedCategoryProductsSyncMessage;
 use Nosto\NostoIntegration\Async\CategorySyncMessage;
 use Nosto\NostoIntegration\Async\EntityChangelogSyncMessage;
 use Nosto\NostoIntegration\Async\EventsWriter;
@@ -21,16 +22,12 @@ use Nosto\Scheduler\Model\JobScheduler;
 use PHPUnit\Framework\TestCase;
 use Psr\Log\LoggerInterface;
 use Shopware\Core\Framework\Context;
-use Shopware\Core\Framework\DataAbstractionLayer\DefinitionInstanceRegistry;
-use Shopware\Core\Framework\DataAbstractionLayer\EntityDefinition;
 use Shopware\Core\Framework\DataAbstractionLayer\EntityRepository;
 use Shopware\Core\Framework\DataAbstractionLayer\Event\EntityWrittenContainerEvent;
-use Shopware\Core\Framework\DataAbstractionLayer\Field\AutoIncrementField;
-use Shopware\Core\Framework\DataAbstractionLayer\FieldCollection;
 use Shopware\Core\Framework\DataAbstractionLayer\Search\AggregationResult\AggregationResultCollection;
 use Shopware\Core\Framework\DataAbstractionLayer\Search\Criteria;
-use Shopware\Core\Framework\DataAbstractionLayer\Search\{EntitySearchResult, IdSearchResult};
-use Shopware\Core\Framework\DataAbstractionLayer\Search\Filter\{EqualsAnyFilter, EqualsFilter};
+use Shopware\Core\Framework\DataAbstractionLayer\Search\EntitySearchResult;
+use Shopware\Core\Framework\DataAbstractionLayer\Search\Filter\EqualsFilter;
 use Shopware\Core\Framework\Event\NestedEventCollection;
 use Shopware\Core\Framework\Uuid\Uuid;
 
@@ -88,8 +85,6 @@ final class EntityChangelogSyncHandlerTest extends TestCase
         $message = new EntityChangelogSyncMessage(Uuid::randomHex(), $context);
         $firstProductStreamId = Uuid::randomHex();
         $secondProductStreamId = Uuid::randomHex();
-        $firstProductId = Uuid::randomHex();
-        $secondProductId = Uuid::randomHex();
 
         $repository = $this->createMock(EntityRepository::class);
         $repository->method('search')->willReturnCallback(
@@ -118,90 +113,32 @@ final class EntityChangelogSyncHandlerTest extends TestCase
         $repository->method('delete')->willReturnCallback(static fn (): EntityWrittenContainerEvent =>
             new EntityWrittenContainerEvent(Context::createDefaultContext(), new NestedEventCollection(), []));
 
-        $productRepository = $this->createMock(EntityRepository::class);
-        $productRepository->method('getDefinition')->willReturn($this->createDefinition('product_test'));
-        $productSearchCall = 0;
-        $productRepository->method('searchIds')->willReturnCallback(
-            static function (Criteria $criteria, Context $callContext) use (
-                &$productSearchCall,
-                $context,
-                $firstProductId,
-                $firstProductStreamId,
-                $secondProductId,
-                $secondProductStreamId,
-            ): IdSearchResult {
-                self::assertSame($context->getVersionId(), $callContext->getVersionId());
-                $streamFilter = null;
-                foreach ($criteria->getFilters() as $filter) {
-                    if ($filter instanceof EqualsAnyFilter && $filter->getField() === 'streams.id') {
-                        $streamFilter = $filter;
-                    }
-                }
-                self::assertNotNull($streamFilter);
-                self::assertSame([$firstProductStreamId, $secondProductStreamId], $streamFilter->getValue());
-
-                ++$productSearchCall;
-                $rows = match ($productSearchCall) {
-                    1 => [
-                        $firstProductId => [
-                            'primaryKey' => $firstProductId,
-                            'data' => [
-                                'autoIncrement' => 1,
-                            ],
-                        ],
-                    ],
-                    2 => [
-                        $secondProductId => [
-                            'primaryKey' => $secondProductId,
-                            'data' => [
-                                'autoIncrement' => 2,
-                            ],
-                        ],
-                    ],
-                    default => [],
-                };
-
-                return new IdSearchResult(count($rows), $rows, $criteria, $callContext);
-            },
-        );
-
-        $productHelper = $this->createMock(ProductHelper::class);
-        $productHelper->expects(self::exactly(2))
-            ->method('loadOrderNumberMapping')
-            ->willReturnCallback(static fn (array $productIds): array => [
-                $productIds[0] => $productIds[0] === $firstProductId ? 'SW-1' : 'SW-2',
-            ]);
-
         $scheduled = [];
         $handler = $this->handler(
             $repository,
             $this->recordingScheduler($scheduled),
             $jobHelperRecorder,
-            productRepository: $productRepository,
-            productHelper: $productHelper,
         );
 
         $result = $handler->execute($message);
 
         self::assertCount(2, $scheduled);
-        self::assertInstanceOf(ProductSyncMessage::class, $scheduled[0]);
-        self::assertInstanceOf(ProductSyncMessage::class, $scheduled[1]);
+        self::assertInstanceOf(AffectedCategoryProductsSyncMessage::class, $scheduled[0]);
+        self::assertInstanceOf(AffectedCategoryProductsSyncMessage::class, $scheduled[1]);
         self::assertSame($message->getJobId(), $scheduled[0]->getParentJobId());
         self::assertSame($message->getJobId(), $scheduled[1]->getParentJobId());
-        self::assertSame([
-            $firstProductId => 'SW-1',
-        ], $scheduled[0]->getProductIds());
-        self::assertSame([
-            $secondProductId => 'SW-2',
-        ], $scheduled[1]->getProductIds());
+        self::assertSame(AffectedCategoryProductsSyncMessage::SOURCE_PRODUCT_STREAM, $scheduled[0]->getSourceType());
+        self::assertSame(AffectedCategoryProductsSyncMessage::SOURCE_PRODUCT_STREAM, $scheduled[1]->getSourceType());
+        self::assertSame($firstProductStreamId, $scheduled[0]->getSourceId());
+        self::assertSame($secondProductStreamId, $scheduled[1]->getSourceId());
         self::assertSame(
-            'Job with payload of 2 updated products from 2 dynamic product groups has been scheduled for 1 accounts.',
+            'Product discovery jobs for 2 dynamic product groups have been scheduled.',
             $result->getMessages()[0]->getMessage(),
         );
         self::assertSame(2, $jobHelperRecorder->marks[1][1]);
     }
 
-    public function testExecuteDoesNotQueryDynamicCategoryProductsWithoutAccounts(): void
+    public function testExecuteSchedulesDynamicCategoryProductDiscoveryWithoutAccounts(): void
     {
         $context = Context::createDefaultContext();
         $message = new EntityChangelogSyncMessage(Uuid::randomHex(), $context);
@@ -222,27 +159,23 @@ final class EntityChangelogSyncHandlerTest extends TestCase
         $repository->method('delete')->willReturnCallback(static fn (): EntityWrittenContainerEvent =>
             new EntityWrittenContainerEvent(Context::createDefaultContext(), new NestedEventCollection(), []));
 
-        $productRepository = $this->createMock(EntityRepository::class);
-        $productRepository->expects(self::never())->method('getDefinition');
-        $productRepository->expects(self::never())->method('searchIds');
-
         $scheduled = [];
         $handler = $this->handler(
             $repository,
             $this->recordingScheduler($scheduled),
             $jobHelperRecorder,
-            productRepository: $productRepository,
             accounts: [],
         );
 
         $result = $handler->execute($message);
 
-        self::assertSame([], $scheduled);
+        self::assertCount(1, $scheduled);
+        self::assertInstanceOf(AffectedCategoryProductsSyncMessage::class, $scheduled[0]);
         self::assertSame(
-            'Job with payload of 0 updated products from 1 dynamic product groups has been scheduled for 0 accounts.',
+            'Product discovery jobs for 1 dynamic product groups have been scheduled.',
             $result->getMessages()[0]->getMessage(),
         );
-        self::assertSame(0, $jobHelperRecorder->marks[1][1]);
+        self::assertSame(1, $jobHelperRecorder->marks[1][1]);
     }
 
     /**
@@ -538,30 +471,6 @@ final class EntityChangelogSyncHandlerTest extends TestCase
             $criteria,
             $context,
         );
-    }
-
-    private function createDefinition(string $entityName): EntityDefinition
-    {
-        $definition = new class($entityName) extends EntityDefinition {
-            public function __construct(
-                private readonly string $entityName,
-            ) {
-            }
-
-            public function getEntityName(): string
-            {
-                return $this->entityName;
-            }
-
-            protected function defineFields(): FieldCollection
-            {
-                return new FieldCollection([new AutoIncrementField()]);
-            }
-        };
-
-        $definition->compile($this->createMock(DefinitionInstanceRegistry::class));
-
-        return $definition;
     }
 }
 

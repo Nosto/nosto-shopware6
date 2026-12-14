@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Nosto\NostoIntegration\Model\Operation;
 
+use Nosto\NostoIntegration\Async\AffectedCategoryProductsSyncMessage;
 use Nosto\NostoIntegration\Async\CategorySyncMessage;
 use Nosto\NostoIntegration\Async\EntityChangelogSyncMessage;
 use Nosto\NostoIntegration\Async\EventsWriter;
@@ -27,10 +28,9 @@ use Nosto\Scheduler\Model\JobScheduler;
 use Psr\Log\LoggerInterface;
 use Shopware\Core\Content\Product\ProductDefinition;
 use Shopware\Core\Framework\Context;
-use Shopware\Core\Framework\DataAbstractionLayer\Dbal\Common\RepositoryIterator;
 use Shopware\Core\Framework\DataAbstractionLayer\EntityCollection;
 use Shopware\Core\Framework\DataAbstractionLayer\EntityRepository;
-use Shopware\Core\Framework\DataAbstractionLayer\Search\Filter\{EqualsAnyFilter, EqualsFilter};
+use Shopware\Core\Framework\DataAbstractionLayer\Search\Filter\EqualsFilter;
 use Shopware\Core\Framework\DataAbstractionLayer\Search\Sorting\FieldSorting;
 use Shopware\Core\Framework\Uuid\Uuid;
 
@@ -434,25 +434,18 @@ class EntityChangelogSyncHandler implements JobHandlerInterface, GeneratingHandl
         JobResult $result,
         string $parentJobId,
     ): int {
-        $accounts = null;
         $processedProductStreamIds = [];
         $streamCount = 0;
-        $productCount = 0;
         $scheduledJobCount = 0;
-        $batchSize = $this->configProvider->getBatchSize();
-        $batchSize = $batchSize < 1 ? self::BATCH_SIZE : $batchSize;
         $type = EventsWriter::DYNAMIC_CATEGORY_PRODUCT_STREAM_ENTITY_NAME;
         $this->processEventBatches(
             $context,
             $type,
             'product_sync.changelog.dynamic_category_product_stream',
             function (array $productStreamIds) use (
-                $batchSize,
                 $context,
                 $parentJobId,
-                &$accounts,
                 &$processedProductStreamIds,
-                &$productCount,
                 &$scheduledJobCount,
                 &$streamCount,
             ): int {
@@ -471,37 +464,18 @@ class EntityChangelogSyncHandler implements JobHandlerInterface, GeneratingHandl
                     return 0;
                 }
 
-                $accounts ??= $this->accountProvider->all($context);
-                if ($accounts === []) {
-                    return 0;
-                }
-
-                $criteria = NostoCriteriaFactory::create('product_sync.changelog.dynamic_category_products');
-                $criteria->addFilter(new EqualsAnyFilter('streams.id', $newProductStreamIds));
-                $criteria->setLimit($batchSize);
-                $productIterator = new RepositoryIterator($this->productRepository, $context, $criteria);
-
                 $batchJobCount = 0;
-                while (($productIds = $productIterator->fetchIds()) !== null) {
-                    $productNumberMapping = $this->productHelper->loadOrderNumberMapping($productIds, $context);
-                    if ($productNumberMapping === []) {
-                        continue;
-                    }
-
-                    $productCount += count($productNumberMapping);
-                    foreach ($accounts as $account) {
-                        $this->jobScheduler->schedule(new ProductSyncMessage(
-                            Uuid::randomHex(),
-                            $parentJobId,
-                            $productNumberMapping,
-                            $context,
-                            null,
-                            $account->getChannelId(),
-                            $account->getLanguageId(),
-                        ));
-                        ++$batchJobCount;
-                        ++$scheduledJobCount;
-                    }
+                foreach ($newProductStreamIds as $productStreamId) {
+                    $this->jobScheduler->schedule(new AffectedCategoryProductsSyncMessage(
+                        Uuid::randomHex(),
+                        $parentJobId,
+                        AffectedCategoryProductsSyncMessage::SOURCE_PRODUCT_STREAM,
+                        $productStreamId,
+                        null,
+                        $context,
+                    ));
+                    ++$batchJobCount;
+                    ++$scheduledJobCount;
                 }
 
                 return $batchJobCount;
@@ -509,12 +483,9 @@ class EntityChangelogSyncHandler implements JobHandlerInterface, GeneratingHandl
         );
 
         if ($streamCount > 0) {
-            $accountCount = count($accounts ?? []);
             $result->addMessage(new InfoMessage(sprintf(
-                'Job with payload of %s updated products from %s dynamic product groups has been scheduled for %s accounts.',
-                $productCount,
+                'Product discovery jobs for %s dynamic product groups have been scheduled.',
                 $streamCount,
-                $accountCount,
             )));
         }
 
@@ -526,25 +497,18 @@ class EntityChangelogSyncHandler implements JobHandlerInterface, GeneratingHandl
         JobResult $result,
         string $parentJobId,
     ): int {
-        $accounts = null;
         $processedCategoryIds = [];
         $categoryCount = 0;
-        $productCount = 0;
         $scheduledJobCount = 0;
-        $batchSize = $this->configProvider->getBatchSize();
-        $batchSize = $batchSize < 1 ? self::BATCH_SIZE : $batchSize;
         $type = EventsWriter::CATEGORY_PRODUCT_ASSIGNMENT_ENTITY_NAME;
         $this->processEventBatches(
             $context,
             $type,
             'product_sync.changelog.category_product_assignment',
             function (array $categoryIds) use (
-                $batchSize,
                 $context,
                 $parentJobId,
-                &$accounts,
                 &$processedCategoryIds,
-                &$productCount,
                 &$scheduledJobCount,
                 &$categoryCount,
             ): int {
@@ -563,37 +527,18 @@ class EntityChangelogSyncHandler implements JobHandlerInterface, GeneratingHandl
                     return 0;
                 }
 
-                $accounts ??= $this->accountProvider->all($context);
-                if ($accounts === []) {
-                    return 0;
-                }
-
-                $criteria = NostoCriteriaFactory::create('product_sync.changelog.category_product_assignments');
-                $criteria->addFilter(new EqualsAnyFilter('categories.id', $newCategoryIds));
-                $criteria->setLimit($batchSize);
-                $productIterator = new RepositoryIterator($this->productRepository, $context, $criteria);
-
                 $batchJobCount = 0;
-                while (($productIds = $productIterator->fetchIds()) !== null) {
-                    $productNumberMapping = $this->productHelper->loadOrderNumberMapping($productIds, $context);
-                    if ($productNumberMapping === []) {
-                        continue;
-                    }
-
-                    $productCount += count($productNumberMapping);
-                    foreach ($accounts as $account) {
-                        $this->jobScheduler->schedule(new ProductSyncMessage(
-                            Uuid::randomHex(),
-                            $parentJobId,
-                            $productNumberMapping,
-                            $context,
-                            null,
-                            $account->getChannelId(),
-                            $account->getLanguageId(),
-                        ));
-                        ++$batchJobCount;
-                        ++$scheduledJobCount;
-                    }
+                foreach ($newCategoryIds as $categoryId) {
+                    $this->jobScheduler->schedule(new AffectedCategoryProductsSyncMessage(
+                        Uuid::randomHex(),
+                        $parentJobId,
+                        AffectedCategoryProductsSyncMessage::SOURCE_CATEGORY_ASSIGNMENT,
+                        $categoryId,
+                        null,
+                        $context,
+                    ));
+                    ++$batchJobCount;
+                    ++$scheduledJobCount;
                 }
 
                 return $batchJobCount;
@@ -601,12 +546,9 @@ class EntityChangelogSyncHandler implements JobHandlerInterface, GeneratingHandl
         );
 
         if ($categoryCount > 0) {
-            $accountCount = count($accounts ?? []);
             $result->addMessage(new InfoMessage(sprintf(
-                'Job with payload of %s explicitly assigned products from %s categories has been scheduled for %s accounts.',
-                $productCount,
+                'Product discovery jobs for explicitly assigned products from %s categories have been scheduled.',
                 $categoryCount,
-                $accountCount,
             )));
         }
 

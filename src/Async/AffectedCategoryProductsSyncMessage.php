@@ -1,0 +1,56 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Nosto\NostoIntegration\Async;
+
+use Nosto\NostoIntegration\Model\Operation\AffectedCategoryProductsSyncHandler;
+use Nosto\Scheduler\Async\ParentAwareMessageInterface;
+use Shopware\Core\Framework\Context;
+use Shopware\Core\Framework\MessageQueue\AsyncMessageInterface;
+
+class AffectedCategoryProductsSyncMessage extends AbstractMessage implements ParentAwareMessageInterface, AsyncMessageInterface
+{
+    public const SOURCE_PRODUCT_STREAM = 'product_stream';
+
+    public const SOURCE_CATEGORY_ASSIGNMENT = 'category_assignment';
+
+    protected static string $defaultName = 'Affected Category Products Sync Operation';
+
+    public function __construct(
+        string $jobId,
+        private readonly string $parentJobId,
+        private readonly string $sourceType,
+        private readonly string $sourceId,
+        private readonly ?int $lastAutoIncrement = null,
+        ?Context $context = null,
+        ?string $name = null,
+    ) {
+        parent::__construct($jobId, $context, $name);
+    }
+
+    public function getHandlerCode(): string
+    {
+        return AffectedCategoryProductsSyncHandler::HANDLER_CODE;
+    }
+
+    public function getParentJobId(): string
+    {
+        return $this->parentJobId;
+    }
+
+    public function getSourceType(): string
+    {
+        return $this->sourceType;
+    }
+
+    public function getSourceId(): string
+    {
+        return $this->sourceId;
+    }
+
+    public function getLastAutoIncrement(): ?int
+    {
+        return $this->lastAutoIncrement;
+    }
+}
