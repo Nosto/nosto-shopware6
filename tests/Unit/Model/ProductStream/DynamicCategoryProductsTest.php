@@ -9,6 +9,7 @@ use Nosto\NostoIntegration\Async\EventsWriter;
 use Nosto\NostoIntegration\Model\Nosto\Entity\Helper\ProductHelper;
 use Nosto\NostoIntegration\Model\ProductStream\DynamicCategoryProducts;
 use PHPUnit\Framework\TestCase;
+use Psr\Log\LoggerInterface;
 use Shopware\Core\Framework\Context;
 
 final class DynamicCategoryProductsTest extends TestCase
@@ -50,6 +51,28 @@ final class DynamicCategoryProductsTest extends TestCase
         $this->products($eventsWriter)->queueMembershipChange('stream-id', ['left'], $joined, $context);
     }
 
+    public function testSkipsProductsThatLeftAndLogsWarningWhenManyLeft(): void
+    {
+        $context = Context::createDefaultContext();
+        $left = array_map(static fn (int $i): string => 'left-' . $i, range(1, 1001));
+        $eventsWriter = $this->createMock(EventsWriter::class);
+        $eventsWriter->expects(self::never())->method('writeEvent');
+        $eventsWriter->expects(self::once())
+            ->method('writeProductEvents')
+            ->with([
+                'joined' => 'SW-JOINED',
+            ], $context);
+        $logger = $this->createMock(LoggerInterface::class);
+        $logger->expects(self::once())
+            ->method('warning')
+            ->with(self::anything(), [
+                'productStreamId' => 'stream-id',
+                'productCount' => 1001,
+            ]);
+
+        $this->products($eventsWriter, $logger)->queueMembershipChange('stream-id', $left, ['joined'], $context);
+    }
+
     public function testDoesNothingWhenGroupDidNotChange(): void
     {
         $eventsWriter = $this->createMock(EventsWriter::class);
@@ -64,7 +87,7 @@ final class DynamicCategoryProductsTest extends TestCase
         );
     }
 
-    private function products(EventsWriter $eventsWriter): DynamicCategoryProducts
+    private function products(EventsWriter $eventsWriter, ?LoggerInterface $logger = null): DynamicCategoryProducts
     {
         $productHelper = $this->createMock(ProductHelper::class);
         $productHelper->method('loadOrderNumberMapping')->willReturnCallback(
@@ -74,6 +97,11 @@ final class DynamicCategoryProductsTest extends TestCase
             ),
         );
 
-        return new DynamicCategoryProducts($this->createMock(Connection::class), $productHelper, $eventsWriter);
+        return new DynamicCategoryProducts(
+            $this->createMock(Connection::class),
+            $productHelper,
+            $eventsWriter,
+            $logger ?? $this->createMock(LoggerInterface::class),
+        );
     }
 }
