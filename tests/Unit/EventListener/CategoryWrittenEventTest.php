@@ -156,9 +156,10 @@ final class CategoryWrittenEventTest extends TestCase
         $translation = $this->command(
             UpdateCommand::class,
             ['name'],
+            CategoryTranslationDefinition::ENTITY_NAME,
             [
-                'categoryId' => Uuid::fromHexToBytes($this->categoryId),
-                'languageId' => Uuid::randomBytes(),
+                'category_id' => Uuid::fromHexToBytes($this->categoryId),
+                'language_id' => Uuid::randomBytes(),
             ],
         );
 
@@ -258,19 +259,25 @@ final class CategoryWrittenEventTest extends TestCase
     }
 
     /**
+     * Mocks only the write command methods every supported Shopware version has.
+     *
      * @param class-string<WriteCommand> $class
-     * @param list<string> $fields
-     * @param array<string, string>|null $primaryKey
+     * @param list<string> $fields storage names in the payload
+     * @param array<string, string>|null $primaryKey storage name => bytes
      */
-    private function command(string $class, array $fields, ?array $primaryKey = null): WriteCommand
-    {
+    private function command(
+        string $class,
+        array $fields,
+        string $entityName = CategoryDefinition::ENTITY_NAME,
+        ?array $primaryKey = null,
+    ): WriteCommand {
         $command = $this->createMock($class);
-        $command->method('getDecodedPrimaryKey')->willReturn($primaryKey ?? [
-            'id' => $this->categoryId,
+        $command->method('getEntityName')->willReturn($entityName);
+        $command->method('getPrimaryKey')->willReturn($primaryKey ?? [
+            'id' => Uuid::fromHexToBytes($this->categoryId),
+            'version_id' => Uuid::randomBytes(),
         ]);
-        $command->method('hasField')->willReturnCallback(
-            static fn (string $field): bool => in_array($field, $fields, true),
-        );
+        $command->method('getPayload')->willReturn(array_fill_keys($fields, 'value'));
 
         return $command;
     }
@@ -286,13 +293,7 @@ final class CategoryWrittenEventTest extends TestCase
         ?callable &$success,
     ): EntityWriteEvent {
         $event = $this->createMock(EntityWriteEvent::class);
-        $event->method('getCommandsForEntity')->willReturnCallback(
-            static fn (string $entity): array => match ($entity) {
-                CategoryDefinition::ENTITY_NAME => $categoryCommands,
-                CategoryTranslationDefinition::ENTITY_NAME => $translationCommands,
-                default => [],
-            },
-        );
+        $event->method('getCommands')->willReturn([...$categoryCommands, ...$translationCommands]);
         $event->method('getContext')->willReturn($this->context);
         $event->method('addSuccess')->willReturnCallback(static function (callable $callback) use (&$success): void {
             $success = $callback;
