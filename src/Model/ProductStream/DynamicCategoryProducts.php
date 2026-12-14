@@ -7,6 +7,7 @@ namespace Nosto\NostoIntegration\Model\ProductStream;
 use Doctrine\DBAL\Connection;
 use Nosto\NostoIntegration\Async\EventsWriter;
 use Nosto\NostoIntegration\Model\Nosto\Entity\Helper\ProductHelper;
+use Psr\Log\LoggerInterface;
 use Shopware\Core\Content\Category\CategoryDefinition;
 use Shopware\Core\Defaults;
 use Shopware\Core\Framework\Context;
@@ -22,6 +23,7 @@ class DynamicCategoryProducts
 
     /**
      * Above this many joined products the whole group is queued as one changelog row.
+     * Above this many products that left, they are not queued and a full sync is needed.
      */
     private const MAX_SINGLE_PRODUCT_EVENTS = 1000;
 
@@ -29,6 +31,7 @@ class DynamicCategoryProducts
         private readonly Connection $connection,
         private readonly ProductHelper $productHelper,
         private readonly EventsWriter $eventsWriter,
+        private readonly LoggerInterface $logger,
     ) {
     }
 
@@ -69,7 +72,8 @@ class DynamicCategoryProducts
      *
      * Joined products are still in the group, so when there are many of them the whole group is
      * queued as one changelog row instead, which the changelog job reads in batches. Products
-     * that left are no longer in the group and can only be queued one by one.
+     * that left are no longer in the group and can only be queued one by one, so when there are
+     * many of them they are skipped and a warning is logged.
      *
      * @param list<string> $previousProductIds
      * @param list<string> $currentProductIds
@@ -92,6 +96,17 @@ class DynamicCategoryProducts
                 $context,
             );
             $joined = [];
+        }
+
+        if (count($left) > self::MAX_SINGLE_PRODUCT_EVENTS) {
+            $this->logger->warning(
+                'Nosto: too many products left a dynamic product group to sync them one by one. Run a full catalog sync.',
+                [
+                    'productStreamId' => $streamId,
+                    'productCount' => count($left),
+                ],
+            );
+            $left = [];
         }
 
         $this->queueProductSync([...$joined, ...$left], $context);
