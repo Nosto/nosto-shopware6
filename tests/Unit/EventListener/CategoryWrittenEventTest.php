@@ -17,6 +17,8 @@ use Shopware\Core\Framework\DataAbstractionLayer\Event\EntityWrittenEvent;
 use Shopware\Core\Framework\DataAbstractionLayer\Search\AggregationResult\AggregationResultCollection;
 use Shopware\Core\Framework\DataAbstractionLayer\Search\Criteria;
 use Shopware\Core\Framework\DataAbstractionLayer\Search\EntitySearchResult;
+use Shopware\Core\Framework\DataAbstractionLayer\Search\Filter\ContainsFilter;
+use Shopware\Core\Framework\DataAbstractionLayer\Write\Command\WriteCommand;
 use Shopware\Core\Framework\Uuid\Uuid;
 
 final class CategoryWrittenEventTest extends TestCase
@@ -113,6 +115,72 @@ final class CategoryWrittenEventTest extends TestCase
 
         self::assertSame([
             [EventsWriter::DYNAMIC_CATEGORY_PRODUCT_STREAM_ENTITY_NAME, $streamId, $context],
+        ], $calls);
+    }
+
+    public function testWritesDescendantDynamicStreamsWhenCategoryMoves(): void
+    {
+        $context = Context::createDefaultContext();
+        $categoryId = Uuid::randomHex();
+        $descendantStreamId = Uuid::randomHex();
+        $success = null;
+        $event = $this->writeEvent($categoryId, $context, $success);
+        $command = $this->createMock(WriteCommand::class);
+        $command->method('hasField')->with('parent_id')->willReturn(true);
+        $command->method('getDecodedPrimaryKey')->willReturn([
+            'id' => $categoryId,
+        ]);
+        $event->method('getCommandsForEntity')
+            ->with(CategoryDefinition::ENTITY_NAME)
+            ->willReturn([$command]);
+
+        $searchIndex = 0;
+        $repository = $this->createMock(EntityRepository::class);
+        $repository->expects(self::exactly(4))->method('search')->willReturnCallback(
+            function (Criteria $criteria, Context $callContext) use (
+                &$searchIndex,
+                $categoryId,
+                $context,
+                $descendantStreamId,
+            ): EntitySearchResult {
+                self::assertSame($context, $callContext);
+                $categories = new CategoryCollection();
+
+                if ($searchIndex % 2 === 0) {
+                    self::assertSame([$categoryId], $criteria->getIds());
+                } else {
+                    $filter = $criteria->getFilters()[0] ?? null;
+                    self::assertInstanceOf(ContainsFilter::class, $filter);
+                    self::assertSame('path', $filter->getField());
+                    self::assertSame('|' . $categoryId . '|', $filter->getValue());
+
+                    $category = new CategoryEntity();
+                    $category->setId(Uuid::randomHex());
+                    $category->setProductStreamId($descendantStreamId);
+                    $categories->add($category);
+                }
+
+                ++$searchIndex;
+
+                return new EntitySearchResult(
+                    CategoryDefinition::ENTITY_NAME,
+                    $categories->count(),
+                    $categories,
+                    new AggregationResultCollection(),
+                    $criteria,
+                    $callContext,
+                );
+            },
+        );
+        $calls = [];
+        $listener = new CategoryWrittenEvent($this->recordingEventsWriter($calls), $repository);
+
+        $listener->beforeCategoryWrite($event);
+        self::assertNotNull($success);
+        $success();
+
+        self::assertSame([
+            [EventsWriter::DYNAMIC_CATEGORY_PRODUCT_STREAM_ENTITY_NAME, $descendantStreamId, $context],
         ], $calls);
     }
 

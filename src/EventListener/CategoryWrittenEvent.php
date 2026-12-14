@@ -13,6 +13,8 @@ use Shopware\Core\Framework\DataAbstractionLayer\EntityRepository;
 use Shopware\Core\Framework\DataAbstractionLayer\Event\EntityWriteEvent;
 use Shopware\Core\Framework\DataAbstractionLayer\Event\EntityWrittenEvent;
 use Shopware\Core\Framework\DataAbstractionLayer\Search\Criteria;
+use Shopware\Core\Framework\DataAbstractionLayer\Search\Filter\ContainsFilter;
+use Shopware\Core\Framework\DataAbstractionLayer\Write\Command\WriteCommand;
 use Symfony\Component\EventDispatcher\EventSubscriberInterface;
 
 class CategoryWrittenEvent implements EventSubscriberInterface
@@ -51,9 +53,23 @@ class CategoryWrittenEvent implements EventSubscriberInterface
 
         $context = $event->getContext();
         $previousProductStreamIds = $this->loadProductStreamIds($categoryIds, $context);
+        $movedCategoryIds = $this->getMovedCategoryIds($event);
+        $previousProductStreamIds = [
+            ...$previousProductStreamIds,
+            ...$this->loadDescendantProductStreamIds($movedCategoryIds, $context),
+        ];
 
-        $event->addSuccess(function () use ($categoryIds, $context, $previousProductStreamIds): void {
+        $event->addSuccess(function () use (
+            $categoryIds,
+            $context,
+            $movedCategoryIds,
+            $previousProductStreamIds,
+        ): void {
             $currentProductStreamIds = $this->loadProductStreamIds($categoryIds, $context);
+            $currentProductStreamIds = [
+                ...$currentProductStreamIds,
+                ...$this->loadDescendantProductStreamIds($movedCategoryIds, $context),
+            ];
 
             $this->writeEvents(
                 array_values(array_unique([...$previousProductStreamIds, ...$currentProductStreamIds])),
@@ -80,6 +96,53 @@ class CategoryWrittenEvent implements EventSubscriberInterface
         }
 
         return array_keys($productStreamIds);
+    }
+
+    /**
+     * Shopware updates the paths of child categories directly in the tree updater. Those updates
+     * do not emit category write events, so collect their dynamic product streams around a move.
+     *
+     * @param list<string> $categoryIds
+     * @return list<string>
+     */
+    private function loadDescendantProductStreamIds(array $categoryIds, Context $context): array
+    {
+        $productStreamIds = [];
+        foreach ($categoryIds as $categoryId) {
+            $criteria = new Criteria();
+            $criteria->addFilter(new ContainsFilter('path', '|' . $categoryId . '|'));
+
+            /** @var CategoryEntity $category */
+            foreach ($this->categoryRepository->search($criteria, $context) as $category) {
+                $productStreamId = $category->getProductStreamId();
+                if ($productStreamId !== null) {
+                    $productStreamIds[$productStreamId] = true;
+                }
+            }
+        }
+
+        return array_keys($productStreamIds);
+    }
+
+    /**
+     * @return list<string>
+     */
+    private function getMovedCategoryIds(EntityWriteEvent $event): array
+    {
+        $categoryIds = [];
+        /** @var WriteCommand $command */
+        foreach ($event->getCommandsForEntity(CategoryDefinition::ENTITY_NAME) as $command) {
+            if (!$command->hasField('parent_id')) {
+                continue;
+            }
+
+            $categoryId = $command->getDecodedPrimaryKey()['id'] ?? null;
+            if (is_string($categoryId)) {
+                $categoryIds[$categoryId] = true;
+            }
+        }
+
+        return array_keys($categoryIds);
     }
 
     private function writeEvents(array $ids, string $entityName, Context $context): void
