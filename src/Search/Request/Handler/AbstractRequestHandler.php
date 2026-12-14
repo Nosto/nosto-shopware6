@@ -9,6 +9,7 @@ use Nosto\Model\Signup\Account;
 use Nosto\NostoIntegration\Decorator\Storefront\Framework\Cookie\NostoCookieProvider;
 use Nosto\NostoIntegration\Model\ConfigProvider;
 use Nosto\NostoIntegration\Model\Nosto\Entity\Helper\ProductHelper;
+use Nosto\NostoIntegration\Search\ListingDiagnostics;
 use Nosto\NostoIntegration\Search\Request\FacetResponseCache;
 use Nosto\NostoIntegration\Search\Request\SessionParamsProvider;
 use Nosto\NostoIntegration\Search\Response\GraphQL\GraphQLResponseParser;
@@ -128,10 +129,12 @@ abstract class AbstractRequestHandler
         if ($isInitialSearch || !$filterCookie || !$filterMappingCookie) {
             $filters = $this->parseFiltersFromResponse($response);
             $filterMapping = $this->parseFilterMappingFromResponse($response);
+            ListingDiagnostics::recordSource($request, ListingDiagnostics::FACET_SOURCE, 'nosto-api');
         } else {
             // USE COOKIE FILTERS
             $filters = ProductHelper::convertJsonToFilter($filterCookie);
             $filterMapping = ProductHelper::convertJsonToFilterMapping($filterMappingCookie);
+            ListingDiagnostics::recordSource($request, ListingDiagnostics::FACET_SOURCE, 'stored-filter-payload');
         }
 
         $criteria->addExtension('nostoFilters', $filters);
@@ -178,14 +181,34 @@ abstract class AbstractRequestHandler
         Request $request,
         SearchOperation $searchOperation,
         ?int $limit,
+        string $stage = 'search',
     ): SearchResult {
         $searchOperation->setResponseTimeout(3);
         $searchOperation->setConnectTimeout(3);
 
         // Only the facets-only request is cached. Results requests always go to Nosto.
-        $nostoResponse = $limit === self::FACETS_ONLY_LIMIT && $this->facetResponseCache
-            ? $this->facetResponseCache->fetch($searchOperation)
-            : $searchOperation->executeSw();
+        $isFacetsOnly = $limit === self::FACETS_ONLY_LIMIT;
+        $isFilterEndpoint = $request->attributes->getBoolean(ListingDiagnostics::FACET_REQUEST);
+        $isFacetRequest = $isFacetsOnly || $isFilterEndpoint;
+        // Report hits for the main Nosto response, without replacing them with an auxiliary facet lookup.
+        $reportHits = ListingDiagnostics::isEnabled($request) && (!$isFacetsOnly || $isFilterEndpoint);
+        if ($isFacetRequest) {
+            ListingDiagnostics::recordSource($request, ListingDiagnostics::FACET_SOURCE, 'nosto-api');
+        }
+        if ($reportHits) {
+            $request->attributes->remove(ListingDiagnostics::PRODUCT_COUNTS);
+        }
+        $nostoResponse = ListingDiagnostics::measure(
+            $request,
+            $isFacetRequest ? 'facet' : $stage,
+            fn () => $isFacetsOnly && $this->facetResponseCache
+                ? $this->facetResponseCache->fetch($searchOperation, $request)
+                : $searchOperation->executeSw(),
+        );
+
+        if ($reportHits) {
+            ListingDiagnostics::recordProductHits($request, $nostoResponse[1]);
+        }
 
         if (empty($searchOperation->getVariables()['filter'])) {
             $data = json_decode($nostoResponse[0]);

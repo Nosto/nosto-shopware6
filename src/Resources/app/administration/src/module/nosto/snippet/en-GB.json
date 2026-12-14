@@ -152,6 +152,10 @@
                     "label": "Enable tagging for all SKUs",
                     "helpText": "Product and SKU tagging helps Nosto determine which product is viewed, it’s also used for a crawler to keep your product date up to date on Nosto. If you can notice a slow performance of your Product pages, please disable this feature and make sure crawler is disabled on Nosto Admin."
                 },
+                "enableListingDiagnosticsHeaders": {
+                    "label": "Enable Nosto diagnostics headers",
+                    "helpText": "Publishes timing, source and product count headers on relevant storefront responses. Cached responses can replay earlier header values. X-Nosto-Measured-At shows when the timings were recorded. After disabling diagnostics, cached headers may remain until the cache is cleared or expires."
+                },
                 "enableFallbackMechanism": {
                   "label": "Enable fallback mechanism",
                   "helpText": "If this checkbox is selected, the system will use the default Shopware search or category when Nosto returns no results."

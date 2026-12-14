@@ -200,6 +200,7 @@ Component.register('nosto-integration-features-flags', {
                 enableProductVisibility: false,
                 enableTaggingForAllSkus: true,
                 enableFallbackMechanism: false,
+                enableListingDiagnosticsHeaders: false,
                 enableMultiCurrency: false,
                 productSyncExtraLogging: false,
             });
