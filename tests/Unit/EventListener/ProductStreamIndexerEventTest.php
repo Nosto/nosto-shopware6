@@ -1,0 +1,36 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Nosto\NostoIntegration\Tests\Unit\EventListener;
+
+use Nosto\NostoIntegration\Async\EventsWriter;
+use Nosto\NostoIntegration\EventListener\ProductStreamIndexerEvent;
+use PHPUnit\Framework\TestCase;
+use Shopware\Core\Content\ProductStream\Event\ProductStreamIndexerEvent as ShopwareProductStreamIndexerEvent;
+use Shopware\Core\Framework\Context;
+use Shopware\Core\Framework\Uuid\Uuid;
+
+final class ProductStreamIndexerEventTest extends TestCase
+{
+    public function testWritesDynamicCategoryProductStreamEvents(): void
+    {
+        $context = Context::createDefaultContext();
+        $productStreamIds = [Uuid::randomHex(), Uuid::randomHex()];
+        $event = new ShopwareProductStreamIndexerEvent($productStreamIds, $context);
+        $calls = [];
+        $eventsWriter = $this->createMock(EventsWriter::class);
+        $eventsWriter->method('writeEvent')->willReturnCallback(
+            static function (string $entityType, string $entityId, Context $callContext) use (&$calls): void {
+                $calls[] = [$entityType, $entityId, $callContext];
+            },
+        );
+
+        (new ProductStreamIndexerEvent($eventsWriter))->onProductStreamIndexed($event);
+
+        self::assertSame([
+            [EventsWriter::DYNAMIC_CATEGORY_PRODUCT_STREAM_ENTITY_NAME, $productStreamIds[0], $context],
+            [EventsWriter::DYNAMIC_CATEGORY_PRODUCT_STREAM_ENTITY_NAME, $productStreamIds[1], $context],
+        ], $calls);
+    }
+}

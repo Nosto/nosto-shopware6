@@ -303,6 +303,10 @@
             <tag name="kernel.event_subscriber"/>
         </service>
 
+        <service id="Nosto\NostoIntegration\EventListener\ProductStreamIndexerEvent">
+            <tag name="kernel.event_subscriber"/>
+        </service>
+
         <service id="Nosto\NostoIntegration\Subscriber\NostoSchedulerJobSearchResultSubscriber">
             <tag name="kernel.event_subscriber"/>
         </service>
