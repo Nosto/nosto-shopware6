@@ -8,12 +8,14 @@ use Composer\InstalledVersions;
 use Monolog\Logger;
 use Nosto\NostoIntegration\Decorator\Storefront\Framework\Cookie\NostoCookieProvider;
 use Nosto\NostoIntegration\Model\ConfigProvider;
+use Nosto\NostoIntegration\Model\Nosto\Entity\Helper\ProductHelper;
 use Nosto\NostoIntegration\Search\Request\FacetResponseCache;
 use Nosto\NostoIntegration\Search\Request\Handler\AbstractRequestHandler;
 use Nosto\NostoIntegration\Search\Request\Handler\NavigationRequestHandler;
 use Nosto\NostoIntegration\Search\Request\Handler\SearchRequestHandler;
 use Nosto\NostoIntegration\Search\Request\Handler\SortingHandlerService;
 use Nosto\NostoIntegration\Service\FilterPayloadService;
+use Nosto\NostoIntegration\Struct\IdToFieldMapping;
 use Nosto\NostoIntegration\Struct\NostoService;
 use Nosto\NostoIntegration\Utils\SearchHelper;
 use Shopware\Core\Framework\Context;
@@ -82,7 +84,9 @@ class SearchService
                 $this->disableNostoService($context->getContext());
                 return;
             }
-            $handler->fetchResults($request, $criteria, $context);
+            if (!$this->restoreInitialFilters($request, $criteria)) {
+                $this->fetchFilters($request, $criteria, $context, $handler);
+            }
         }
     }
 
@@ -152,6 +156,7 @@ class SearchService
 
             $criteria->addExtension('nostoFilters', $filters);
             $criteria->addExtension('nostoFilterMapping', $filterMapping);
+            $criteria->addExtension('nostoAvailableFilters', $filters);
 
             $request->attributes->set(
                 'setNostoCookie',
@@ -165,6 +170,41 @@ class SearchService
             $this->logger->error(
                 sprintf('Error while fetching all filters: %s', $e->getMessage()),
             );
+        }
+    }
+
+    private function restoreInitialFilters(Request $request, Criteria $criteria): bool
+    {
+        if ($this->hasFilterParams($request)) {
+            return false;
+        }
+
+        $payload = $this->filterPayloadService->resolveCookiePayload(
+            $request,
+            NostoCookieProvider::NOSTO_FILTERS_KEY,
+        );
+        if (!$payload) {
+            return false;
+        }
+
+        try {
+            $filters = ProductHelper::convertJsonToFilter($payload);
+            $mapping = new IdToFieldMapping();
+            foreach ($filters->getFilters() as $filter) {
+                $mapping->addMapping($filter->getId(), $filter->getField());
+            }
+
+            $criteria->addExtension('nostoFilters', $filters);
+            $criteria->addExtension('nostoAvailableFilters', $filters);
+            $criteria->addExtension('nostoFilterMapping', $mapping);
+
+            return true;
+        } catch (Throwable $e) {
+            $this->logger->warning('Could not restore initial Nosto filters from the stored payload.', [
+                'message' => $e->getMessage(),
+            ]);
+
+            return false;
         }
     }
 
