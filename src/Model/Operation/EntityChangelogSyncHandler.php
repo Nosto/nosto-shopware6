@@ -84,6 +84,11 @@ class EntityChangelogSyncHandler implements JobHandlerInterface, GeneratingHandl
             $result,
             $message->getJobId(),
         );
+        $scheduledChildCount += $this->processCategoryProductAssignmentEvents(
+            $message->getContext(),
+            $result,
+            $message->getJobId(),
+        );
         if ($this->configProvider->isEnabledMultiCurrency()) {
             $scheduledChildCount += $this->processExchangeRateEvents(
                 $message->getContext(),
@@ -509,6 +514,98 @@ class EntityChangelogSyncHandler implements JobHandlerInterface, GeneratingHandl
                 'Job with payload of %s updated products from %s dynamic product groups has been scheduled for %s accounts.',
                 $productCount,
                 $streamCount,
+                $accountCount,
+            )));
+        }
+
+        return $scheduledJobCount;
+    }
+
+    private function processCategoryProductAssignmentEvents(
+        Context $context,
+        JobResult $result,
+        string $parentJobId,
+    ): int {
+        $accounts = null;
+        $processedCategoryIds = [];
+        $categoryCount = 0;
+        $productCount = 0;
+        $scheduledJobCount = 0;
+        $batchSize = $this->configProvider->getBatchSize();
+        $batchSize = $batchSize < 1 ? self::BATCH_SIZE : $batchSize;
+        $type = EventsWriter::CATEGORY_PRODUCT_ASSIGNMENT_ENTITY_NAME;
+        $this->processEventBatches(
+            $context,
+            $type,
+            'product_sync.changelog.category_product_assignment',
+            function (array $categoryIds) use (
+                $batchSize,
+                $context,
+                $parentJobId,
+                &$accounts,
+                &$processedCategoryIds,
+                &$productCount,
+                &$scheduledJobCount,
+                &$categoryCount,
+            ): int {
+                $newCategoryIds = [];
+                foreach ($categoryIds as $categoryId) {
+                    if (isset($processedCategoryIds[$categoryId])) {
+                        continue;
+                    }
+
+                    $processedCategoryIds[$categoryId] = true;
+                    $newCategoryIds[] = $categoryId;
+                }
+
+                $categoryCount += count($newCategoryIds);
+                if ($newCategoryIds === []) {
+                    return 0;
+                }
+
+                $accounts ??= $this->accountProvider->all($context);
+                if ($accounts === []) {
+                    return 0;
+                }
+
+                $criteria = NostoCriteriaFactory::create('product_sync.changelog.category_product_assignments');
+                $criteria->addFilter(new EqualsAnyFilter('categories.id', $newCategoryIds));
+                $criteria->setLimit($batchSize);
+                $productIterator = new RepositoryIterator($this->productRepository, $context, $criteria);
+
+                $batchJobCount = 0;
+                while (($productIds = $productIterator->fetchIds()) !== null) {
+                    $productNumberMapping = $this->productHelper->loadOrderNumberMapping($productIds, $context);
+                    if ($productNumberMapping === []) {
+                        continue;
+                    }
+
+                    $productCount += count($productNumberMapping);
+                    foreach ($accounts as $account) {
+                        $this->jobScheduler->schedule(new ProductSyncMessage(
+                            Uuid::randomHex(),
+                            $parentJobId,
+                            $productNumberMapping,
+                            $context,
+                            null,
+                            $account->getChannelId(),
+                            $account->getLanguageId(),
+                        ));
+                        ++$batchJobCount;
+                        ++$scheduledJobCount;
+                    }
+                }
+
+                return $batchJobCount;
+            },
+        );
+
+        if ($categoryCount > 0) {
+            $accountCount = count($accounts ?? []);
+            $result->addMessage(new InfoMessage(sprintf(
+                'Job with payload of %s explicitly assigned products from %s categories has been scheduled for %s accounts.',
+                $productCount,
+                $categoryCount,
                 $accountCount,
             )));
         }
