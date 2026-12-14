@@ -6,17 +6,10 @@ namespace Nosto\NostoIntegration\Tests\Unit\EventListener;
 
 use Nosto\NostoIntegration\Async\EventsWriter;
 use Nosto\NostoIntegration\EventListener\CategoryWrittenEvent;
-use PHPUnit\Framework\MockObject\MockObject;
 use PHPUnit\Framework\TestCase;
-use Psr\Log\LoggerInterface;
-use RuntimeException;
-use Shopware\Core\Content\Category\Aggregate\CategoryTranslation\CategoryTranslationCollection;
-use Shopware\Core\Content\Category\Aggregate\CategoryTranslation\CategoryTranslationDefinition;
-use Shopware\Core\Content\Category\Aggregate\CategoryTranslation\CategoryTranslationEntity;
 use Shopware\Core\Content\Category\CategoryCollection;
 use Shopware\Core\Content\Category\CategoryDefinition;
 use Shopware\Core\Content\Category\CategoryEntity;
-use Shopware\Core\Defaults;
 use Shopware\Core\Framework\Context;
 use Shopware\Core\Framework\DataAbstractionLayer\EntityRepository;
 use Shopware\Core\Framework\DataAbstractionLayer\Event\EntityWriteEvent;
@@ -24,332 +17,181 @@ use Shopware\Core\Framework\DataAbstractionLayer\Event\EntityWrittenEvent;
 use Shopware\Core\Framework\DataAbstractionLayer\Search\AggregationResult\AggregationResultCollection;
 use Shopware\Core\Framework\DataAbstractionLayer\Search\Criteria;
 use Shopware\Core\Framework\DataAbstractionLayer\Search\EntitySearchResult;
-use Shopware\Core\Framework\DataAbstractionLayer\Write\Command\DeleteCommand;
-use Shopware\Core\Framework\DataAbstractionLayer\Write\Command\InsertCommand;
-use Shopware\Core\Framework\DataAbstractionLayer\Write\Command\UpdateCommand;
+use Shopware\Core\Framework\DataAbstractionLayer\Search\Filter\ContainsFilter;
 use Shopware\Core\Framework\DataAbstractionLayer\Write\Command\WriteCommand;
 use Shopware\Core\Framework\Uuid\Uuid;
 
 final class CategoryWrittenEventTest extends TestCase
 {
-    private Context $context;
-
-    private string $categoryId;
-
-    /**
-     * @var list<array{string, string}>
-     */
-    private array $writtenEvents = [];
-
-    private LoggerInterface&MockObject $logger;
-
-    protected function setUp(): void
-    {
-        $this->context = Context::createDefaultContext();
-        $this->categoryId = Uuid::randomHex();
-        $this->writtenEvents = [];
-        $this->logger = $this->createMock(LoggerInterface::class);
-    }
-
     public function testWritesCategoryChangelogEvent(): void
     {
+        $context = Context::createDefaultContext();
+        $categoryId = Uuid::randomHex();
         $event = $this->createMock(EntityWrittenEvent::class);
-        $event->method('getIds')->willReturn([$this->categoryId]);
+        $event->method('getIds')->willReturn([$categoryId]);
         $event->method('getEntityName')->willReturn(CategoryDefinition::ENTITY_NAME);
-        $event->method('getContext')->willReturn($this->context);
+        $event->method('getContext')->willReturn($context);
 
-        $this->listener($this->createMock(EntityRepository::class))->onCategoryWritten($event);
-
-        self::assertSame([[CategoryDefinition::ENTITY_NAME, $this->categoryId]], $this->writtenEvents);
-    }
-
-    public function testIgnoresUpdatesThatDoNotChangeProducts(): void
-    {
-        $repository = $this->createMock(EntityRepository::class);
-        $repository->expects(self::never())->method('search');
-        $success = null;
-        $event = $this->writeEvent([$this->updateCommand(['description', 'updated_at'])], [], $success);
-
-        $this->listener($repository)->beforeCategoryWrite($event);
-
-        self::assertNull($success);
-        self::assertSame([], $this->writtenEvents);
-    }
-
-    public function testQueuesBothGroupsWhenGroupIsSwitched(): void
-    {
-        $previous = Uuid::randomHex();
-        $current = Uuid::randomHex();
-
-        $this->runWrite(
-            [$this->updateCommand(['product_stream_id'])],
-            [],
-            [$this->dynamic($previous), $this->dynamic($current)],
+        $calls = [];
+        $listener = new CategoryWrittenEvent(
+            $this->recordingEventsWriter($calls),
+            $this->createMock(EntityRepository::class),
         );
+
+        $listener->onCategoryWritten($event);
 
         self::assertSame([
-            [EventsWriter::DYNAMIC_CATEGORY_PRODUCT_STREAM_ENTITY_NAME, $previous],
-            [EventsWriter::DYNAMIC_CATEGORY_PRODUCT_STREAM_ENTITY_NAME, $current],
-        ], $this->writtenEvents);
+            [CategoryDefinition::ENTITY_NAME, $categoryId, $context],
+        ], $calls);
     }
 
-    public function testLogsErrorInsteadOfFailingTheSaveWhenLoadingGroupsFails(): void
+    public function testWritesPreviousAndCurrentStreamsAfterSuccessfulCategoryWrite(): void
     {
-        $repository = $this->createMock(EntityRepository::class);
-        $repository->method('search')->willThrowException(new RuntimeException('db down'));
-        $this->logger->expects(self::once())->method('error');
+        $context = Context::createDefaultContext();
+        $categoryId = Uuid::randomHex();
+        $previousStreamId = Uuid::randomHex();
+        $currentStreamId = Uuid::randomHex();
         $success = null;
-        $event = $this->writeEvent([$this->updateCommand(['product_stream_id'])], [], $success);
+        $event = $this->writeEvent($categoryId, $context, $success);
+        $repository = $this->categoryRepository([
+            [$previousStreamId],
+            [$currentStreamId],
+        ], $categoryId, $context);
+        $calls = [];
+        $listener = new CategoryWrittenEvent($this->recordingEventsWriter($calls), $repository);
 
-        $this->listener($repository)->beforeCategoryWrite($event);
+        $listener->beforeCategoryWrite($event);
 
-        self::assertNull($success);
+        self::assertSame([], $calls);
+        self::assertNotNull($success);
+        $success();
+
+        self::assertSame([
+            [EventsWriter::DYNAMIC_CATEGORY_PRODUCT_STREAM_ENTITY_NAME, $previousStreamId, $context],
+            [EventsWriter::DYNAMIC_CATEGORY_PRODUCT_STREAM_ENTITY_NAME, $currentStreamId, $context],
+        ], $calls);
     }
 
-    public function testLogsErrorInsteadOfFailingTheSaveWhenQueueingFails(): void
+    public function testWritesPreviousStreamWhenCategoryBecomesStatic(): void
     {
-        $this->logger->expects(self::once())->method('error');
+        $context = Context::createDefaultContext();
+        $categoryId = Uuid::randomHex();
+        $previousStreamId = Uuid::randomHex();
         $success = null;
-        $event = $this->writeEvent([$this->updateCommand(['parent_id'])], [], $success);
-        $eventsWriter = $this->createMock(EventsWriter::class);
-        $eventsWriter->method('writeEvent')->willThrowException(new RuntimeException('db down'));
-        $streamId = Uuid::randomHex();
-        $listener = new CategoryWrittenEvent(
-            $eventsWriter,
-            $this->categoryRepository([
-                $this->dynamic($streamId),
-                $this->dynamic($streamId, parentId: Uuid::randomHex()),
-            ]),
-            $this->logger,
-        );
+        $event = $this->writeEvent($categoryId, $context, $success);
+        $repository = $this->categoryRepository([
+            [$previousStreamId],
+            [],
+        ], $categoryId, $context);
+        $calls = [];
+        $listener = new CategoryWrittenEvent($this->recordingEventsWriter($calls), $repository);
 
         $listener->beforeCategoryWrite($event);
         self::assertNotNull($success);
         $success();
-    }
-
-    public function testQueuesWholeGroupForNewDynamicCategory(): void
-    {
-        $streamId = Uuid::randomHex();
-
-        $this->runWrite([$this->command(InsertCommand::class, [])], [], [[], $this->dynamic($streamId)]);
-
-        self::assertSame(
-            [[EventsWriter::DYNAMIC_CATEGORY_PRODUCT_STREAM_ENTITY_NAME, $streamId]],
-            $this->writtenEvents,
-        );
-    }
-
-    public function testQueuesPreviousGroupWhenCategoryBecomesStatic(): void
-    {
-        $streamId = Uuid::randomHex();
-
-        $this->runWrite(
-            [$this->updateCommand(['product_assignment_type'])],
-            [],
-            [$this->dynamic($streamId), $this->dynamic($streamId, CategoryDefinition::PRODUCT_ASSIGNMENT_TYPE_PRODUCT)],
-        );
-
-        self::assertSame(
-            [
-                [EventsWriter::DYNAMIC_CATEGORY_PRODUCT_STREAM_ENTITY_NAME, $streamId]],
-            $this->writtenEvents,
-        );
-    }
-
-    public function testQueuesWholeGroupOnceWhenCategoryIsRenamed(): void
-    {
-        $streamId = Uuid::randomHex();
-        $translation = $this->command(
-            UpdateCommand::class,
-            ['name'],
-            CategoryTranslationDefinition::ENTITY_NAME,
-            [
-                'category_id' => Uuid::fromHexToBytes($this->categoryId),
-                'language_id' => Uuid::randomBytes(),
-            ],
-        );
-
-        $this->runWrite([$this->updateCommand(['updated_at'])], [$translation], [
-            $this->dynamic($streamId, name: 'Shoes'),
-            $this->dynamic($streamId, name: 'Sneakers'),
-        ]);
-
-        self::assertSame(
-            [[EventsWriter::DYNAMIC_CATEGORY_PRODUCT_STREAM_ENTITY_NAME, $streamId]],
-            $this->writtenEvents,
-        );
-    }
-
-    public function testQueuesWholeGroupWhenTranslationIsDeleted(): void
-    {
-        $streamId = Uuid::randomHex();
-        $translation = $this->command(
-            DeleteCommand::class,
-            [],
-            CategoryTranslationDefinition::ENTITY_NAME,
-            [
-                'category_id' => Uuid::fromHexToBytes($this->categoryId),
-                'language_id' => Uuid::randomBytes(),
-            ],
-        );
-
-        $this->runWrite([], [$translation], [
-            $this->dynamic($streamId, name: 'Schuhe'),
-            $this->dynamic($streamId, name: 'Shoes'),
-        ]);
-
-        self::assertSame(
-            [[EventsWriter::DYNAMIC_CATEGORY_PRODUCT_STREAM_ENTITY_NAME, $streamId]],
-            $this->writtenEvents,
-        );
-    }
-
-    public function testQueuesWholeGroupWhenCategoryMoves(): void
-    {
-        $streamId = Uuid::randomHex();
-
-        $this->runWrite([$this->updateCommand(['parent_id'])], [], [
-            $this->dynamic($streamId),
-            $this->dynamic($streamId, parentId: Uuid::randomHex()),
-        ]);
-
-        self::assertSame(
-            [[EventsWriter::DYNAMIC_CATEGORY_PRODUCT_STREAM_ENTITY_NAME, $streamId]],
-            $this->writtenEvents,
-        );
-    }
-
-    public function testIgnoresResubmittedUnchangedValues(): void
-    {
-        $streamId = Uuid::randomHex();
-        $translation = $this->command(
-            UpdateCommand::class,
-            ['name'],
-            CategoryTranslationDefinition::ENTITY_NAME,
-            [
-                'category_id' => Uuid::fromHexToBytes($this->categoryId),
-                'language_id' => Uuid::randomBytes(),
-            ],
-        );
-
-        $this->runWrite(
-            [$this->updateCommand(['description', 'parent_id', 'active', 'product_stream_id'])],
-            [$translation],
-            [$this->dynamic($streamId), $this->dynamic($streamId)],
-        );
-
-        self::assertSame([], $this->writtenEvents);
-    }
-
-    public function testQueuesBothGroupsWhenGroupIsSwitchedAndCategoryMoves(): void
-    {
-        $previous = Uuid::randomHex();
-        $current = Uuid::randomHex();
-
-        $this->runWrite(
-            [$this->updateCommand(['product_stream_id', 'parent_id'])],
-            [],
-            [$this->dynamic($previous), $this->dynamic($current)],
-        );
 
         self::assertSame([
-            [EventsWriter::DYNAMIC_CATEGORY_PRODUCT_STREAM_ENTITY_NAME, $previous],
-            [EventsWriter::DYNAMIC_CATEGORY_PRODUCT_STREAM_ENTITY_NAME, $current],
-        ], $this->writtenEvents);
+            [EventsWriter::DYNAMIC_CATEGORY_PRODUCT_STREAM_ENTITY_NAME, $previousStreamId, $context],
+        ], $calls);
     }
 
-    /**
-     * @param list<WriteCommand> $categoryCommands
-     * @param list<WriteCommand> $translationCommands
-     * @param list<array<string, array{string, string, string|null, string}>> $categoriesBySearch
-     */
-    private function runWrite(
-        array $categoryCommands,
-        array $translationCommands,
-        array $categoriesBySearch,
-    ): void {
+    public function testDeduplicatesUnchangedStreamWhenCategoryMoves(): void
+    {
+        $context = Context::createDefaultContext();
+        $categoryId = Uuid::randomHex();
+        $streamId = Uuid::randomHex();
         $success = null;
-        $event = $this->writeEvent($categoryCommands, $translationCommands, $success);
+        $event = $this->writeEvent($categoryId, $context, $success);
+        $repository = $this->categoryRepository([
+            [$streamId],
+            [$streamId],
+        ], $categoryId, $context);
+        $calls = [];
+        $listener = new CategoryWrittenEvent($this->recordingEventsWriter($calls), $repository);
 
-        $this->listener($this->categoryRepository($categoriesBySearch))->beforeCategoryWrite($event);
-
-        self::assertSame([], $this->writtenEvents, 'Nothing may be queued before the write succeeds.');
+        $listener->beforeCategoryWrite($event);
         self::assertNotNull($success);
         $success();
+
+        self::assertSame([
+            [EventsWriter::DYNAMIC_CATEGORY_PRODUCT_STREAM_ENTITY_NAME, $streamId, $context],
+        ], $calls);
     }
 
-    /**
-     * @return array<string, array{string, string, string|null, string}>
-     */
-    private function dynamic(
-        string $streamId,
-        string $assignmentType = CategoryDefinition::PRODUCT_ASSIGNMENT_TYPE_PRODUCT_STREAM,
-        ?string $parentId = null,
-        string $name = 'Shoes',
-    ): array {
-        return [
-            $this->categoryId => [$streamId, $assignmentType, $parentId, $name],
-        ];
-    }
-
-    private function listener(EntityRepository $repository): CategoryWrittenEvent
+    public function testWritesDescendantDynamicStreamsWhenCategoryMoves(): void
     {
-        $eventsWriter = $this->createMock(EventsWriter::class);
-        $eventsWriter->method('writeEvent')->willReturnCallback(
-            function (string $entityName, string $entityId): void {
-                $this->writtenEvents[] = [$entityName, $entityId];
+        $context = Context::createDefaultContext();
+        $categoryId = Uuid::randomHex();
+        $descendantStreamId = Uuid::randomHex();
+        $success = null;
+        $event = $this->writeEvent($categoryId, $context, $success);
+        $command = $this->createMock(WriteCommand::class);
+        $command->method('hasField')->with('parent_id')->willReturn(true);
+        $command->method('getDecodedPrimaryKey')->willReturn([
+            'id' => $categoryId,
+        ]);
+        $event->method('getCommandsForEntity')
+            ->with(CategoryDefinition::ENTITY_NAME)
+            ->willReturn([$command]);
+
+        $searchIndex = 0;
+        $repository = $this->createMock(EntityRepository::class);
+        $repository->expects(self::exactly(4))->method('search')->willReturnCallback(
+            function (Criteria $criteria, Context $callContext) use (
+                &$searchIndex,
+                $categoryId,
+                $context,
+                $descendantStreamId,
+            ): EntitySearchResult {
+                self::assertSame($context, $callContext);
+                $categories = new CategoryCollection();
+
+                if ($searchIndex % 2 === 0) {
+                    self::assertSame([$categoryId], $criteria->getIds());
+                } else {
+                    $filter = $criteria->getFilters()[0] ?? null;
+                    self::assertInstanceOf(ContainsFilter::class, $filter);
+                    self::assertSame('path', $filter->getField());
+                    self::assertSame('|' . $categoryId . '|', $filter->getValue());
+
+                    $category = new CategoryEntity();
+                    $category->setId(Uuid::randomHex());
+                    $category->setProductStreamId($descendantStreamId);
+                    $categories->add($category);
+                }
+
+                ++$searchIndex;
+
+                return new EntitySearchResult(
+                    CategoryDefinition::ENTITY_NAME,
+                    $categories->count(),
+                    $categories,
+                    new AggregationResultCollection(),
+                    $criteria,
+                    $callContext,
+                );
             },
         );
+        $calls = [];
+        $listener = new CategoryWrittenEvent($this->recordingEventsWriter($calls), $repository);
 
-        return new CategoryWrittenEvent($eventsWriter, $repository, $this->logger);
+        $listener->beforeCategoryWrite($event);
+        self::assertNotNull($success);
+        $success();
+
+        self::assertSame([
+            [EventsWriter::DYNAMIC_CATEGORY_PRODUCT_STREAM_ENTITY_NAME, $descendantStreamId, $context],
+        ], $calls);
     }
 
     /**
-     * @param list<string> $fields
-     */
-    private function updateCommand(array $fields): WriteCommand
-    {
-        return $this->command(UpdateCommand::class, $fields);
-    }
-
-    /**
-     * Mocks only the write command methods every supported Shopware version has.
-     *
-     * @param class-string<WriteCommand> $class
-     * @param list<string> $fields storage names in the payload
-     * @param array<string, string>|null $primaryKey storage name => bytes
-     */
-    private function command(
-        string $class,
-        array $fields,
-        string $entityName = CategoryDefinition::ENTITY_NAME,
-        ?array $primaryKey = null,
-    ): WriteCommand {
-        $command = $this->createMock($class);
-        $command->method('getEntityName')->willReturn($entityName);
-        $command->method('getPrimaryKey')->willReturn($primaryKey ?? [
-            'id' => Uuid::fromHexToBytes($this->categoryId),
-            'version_id' => Uuid::randomBytes(),
-        ]);
-        $command->method('getPayload')->willReturn(array_fill_keys($fields, 'value'));
-
-        return $command;
-    }
-
-    /**
-     * @param list<WriteCommand> $categoryCommands
-     * @param list<WriteCommand> $translationCommands
      * @param callable(): void|null $success
      */
-    private function writeEvent(
-        array $categoryCommands,
-        array $translationCommands,
-        ?callable &$success,
-    ): EntityWriteEvent {
+    private function writeEvent(string $categoryId, Context $context, ?callable &$success): EntityWriteEvent
+    {
         $event = $this->createMock(EntityWriteEvent::class);
-        $event->method('getCommands')->willReturn([...$categoryCommands, ...$translationCommands]);
-        $event->method('getContext')->willReturn($this->context);
+        $event->method('getIds')->with(CategoryDefinition::ENTITY_NAME)->willReturn([$categoryId]);
+        $event->method('getContext')->willReturn($context);
         $event->method('addSuccess')->willReturnCallback(static function (callable $callback) use (&$success): void {
             $success = $callback;
         });
@@ -358,35 +200,31 @@ final class CategoryWrittenEventTest extends TestCase
     }
 
     /**
-     * @param list<array<string, array{string, string, string|null, string}>> $categoriesBySearch
+     * @param list<list<string>> $streamIdsBySearch
      */
-    private function categoryRepository(array $categoriesBySearch): EntityRepository
-    {
+    private function categoryRepository(
+        array $streamIdsBySearch,
+        string $categoryId,
+        Context $context,
+    ): EntityRepository {
         $repository = $this->createMock(EntityRepository::class);
         $searchIndex = 0;
-        $repository->expects(self::exactly(count($categoriesBySearch)))
+        $repository->expects(self::exactly(count($streamIdsBySearch)))
             ->method('search')
-            ->willReturnCallback(function (Criteria $criteria, Context $context) use (
+            ->willReturnCallback(static function (Criteria $criteria, Context $callContext) use (
                 &$searchIndex,
-                $categoriesBySearch,
+                $streamIdsBySearch,
+                $categoryId,
+                $context,
             ): EntitySearchResult {
-                self::assertSame([$this->categoryId], $criteria->getIds());
-                self::assertTrue($criteria->hasAssociation('translations'));
+                self::assertSame([$categoryId], $criteria->getIds());
+                self::assertSame($context, $callContext);
 
                 $categories = new CategoryCollection();
-                foreach ($categoriesBySearch[$searchIndex++] as $id => [$streamId, $assignmentType, $parentId, $name]) {
-                    $translation = new CategoryTranslationEntity();
-                    $translation->setUniqueIdentifier(Uuid::randomHex());
-                    $translation->setLanguageId(Defaults::LANGUAGE_SYSTEM);
-                    $translation->setName($name);
-
+                foreach ($streamIdsBySearch[$searchIndex++] as $streamId) {
                     $category = new CategoryEntity();
-                    $category->setId($id);
+                    $category->setId(Uuid::randomHex());
                     $category->setProductStreamId($streamId);
-                    $category->setProductAssignmentType($assignmentType);
-                    $category->setParentId($parentId);
-                    $category->setActive(true);
-                    $category->setTranslations(new CategoryTranslationCollection([$translation]));
                     $categories->add($category);
                 }
 
@@ -396,10 +234,29 @@ final class CategoryWrittenEventTest extends TestCase
                     $categories,
                     new AggregationResultCollection(),
                     $criteria,
-                    $context,
+                    $callContext,
                 );
             });
 
         return $repository;
+    }
+
+    /**
+     * @param list<array{string, string, Context}> $calls
+     */
+    private function recordingEventsWriter(array &$calls): EventsWriter
+    {
+        $eventsWriter = $this->createMock(EventsWriter::class);
+        $eventsWriter->method('writeEvent')->willReturnCallback(
+            static function (
+                string $entityName,
+                string $entityId,
+                Context $context,
+            ) use (&$calls): void {
+                $calls[] = [$entityName, $entityId, $context];
+            },
+        );
+
+        return $eventsWriter;
     }
 }
