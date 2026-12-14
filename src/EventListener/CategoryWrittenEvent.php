@@ -134,12 +134,24 @@ class CategoryWrittenEvent implements EventSubscriberInterface
     }
 
     /**
+     * Uses only write command methods that every supported Shopware version has.
+     *
      * @return array<string, bool> category id => whether name, parent or active flag changed
      */
     private function getRelevantChanges(EntityWriteEvent $event): array
     {
         $changes = [];
-        foreach ($event->getCommandsForEntity(CategoryDefinition::ENTITY_NAME) as $command) {
+        $translationCommands = [];
+        foreach ($event->getCommands() as $command) {
+            if ($command->getEntityName() === CategoryTranslationDefinition::ENTITY_NAME) {
+                $translationCommands[] = $command;
+                continue;
+            }
+
+            if ($command->getEntityName() !== CategoryDefinition::ENTITY_NAME) {
+                continue;
+            }
+
             $categoryId = $this->getPrimaryKeyValue($command, 'id');
             if ($categoryId === null) {
                 continue;
@@ -158,9 +170,9 @@ class CategoryWrittenEvent implements EventSubscriberInterface
             }
         }
 
-        foreach ($event->getCommandsForEntity(CategoryTranslationDefinition::ENTITY_NAME) as $command) {
-            $categoryId = $this->getPrimaryKeyValue($command, 'categoryId');
-            if ($categoryId !== null && $command->hasField('name')) {
+        foreach ($translationCommands as $command) {
+            $categoryId = $this->getPrimaryKeyValue($command, 'category_id');
+            if ($categoryId !== null && $this->hasAnyField($command, ['name'])) {
                 $changes[$categoryId] = true;
             }
         }
@@ -169,28 +181,18 @@ class CategoryWrittenEvent implements EventSubscriberInterface
     }
 
     /**
-     * @param list<string> $fields
+     * @param list<string> $fields storage names
      */
     private function hasAnyField(WriteCommand $command, array $fields): bool
     {
-        foreach ($fields as $field) {
-            if ($command->hasField($field)) {
-                return true;
-            }
-        }
-
-        return false;
+        return array_intersect_key($command->getPayload(), array_flip($fields)) !== [];
     }
 
-    private function getPrimaryKeyValue(WriteCommand $command, string $field): ?string
+    private function getPrimaryKeyValue(WriteCommand $command, string $storageName): ?string
     {
-        $value = $command->getDecodedPrimaryKey()[$field] ?? null;
-        if (!is_string($value)) {
-            return null;
-        }
+        $value = $command->getPrimaryKey()[$storageName] ?? null;
 
-        // Translation commands keep foreign keys of their primary key as bytes.
-        return strlen($value) === 16 ? Uuid::fromBytesToHex($value) : $value;
+        return is_string($value) && strlen($value) === 16 ? Uuid::fromBytesToHex($value) : null;
     }
 
     /**
