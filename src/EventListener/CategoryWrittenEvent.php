@@ -54,6 +54,7 @@ class CategoryWrittenEvent implements EventSubscriberInterface
         $context = $event->getContext();
         $previousProductStreamIds = $this->loadProductStreamIds($categoryIds, $context);
         $movedCategoryIds = $this->getMovedCategoryIds($event);
+        $changedProductAssignmentCategoryIds = $this->getProductAssignmentChangedCategoryIds($event);
         $previousProductStreamIds = [
             ...$previousProductStreamIds,
             ...$this->loadDescendantProductStreamIds($movedCategoryIds, $context),
@@ -64,6 +65,7 @@ class CategoryWrittenEvent implements EventSubscriberInterface
             $context,
             $movedCategoryIds,
             $previousProductStreamIds,
+            $changedProductAssignmentCategoryIds,
         ): void {
             $currentProductStreamIds = $this->loadProductStreamIds($categoryIds, $context);
             $currentProductStreamIds = [
@@ -74,6 +76,11 @@ class CategoryWrittenEvent implements EventSubscriberInterface
             $this->writeEvents(
                 array_values(array_unique([...$previousProductStreamIds, ...$currentProductStreamIds])),
                 EventsWriter::DYNAMIC_CATEGORY_PRODUCT_STREAM_ENTITY_NAME,
+                $context,
+            );
+            $this->writeEvents(
+                $changedProductAssignmentCategoryIds,
+                EventsWriter::CATEGORY_PRODUCT_ASSIGNMENT_ENTITY_NAME,
                 $context,
             );
         });
@@ -129,10 +136,26 @@ class CategoryWrittenEvent implements EventSubscriberInterface
      */
     private function getMovedCategoryIds(EntityWriteEvent $event): array
     {
+        return $this->getCategoryIdsWithChangedField($event, 'parent_id');
+    }
+
+    /**
+     * @return list<string>
+     */
+    private function getProductAssignmentChangedCategoryIds(EntityWriteEvent $event): array
+    {
+        return $this->getCategoryIdsWithChangedField($event, 'product_assignment_type');
+    }
+
+    /**
+     * @return list<string>
+     */
+    private function getCategoryIdsWithChangedField(EntityWriteEvent $event, string $field): array
+    {
         $categoryIds = [];
         /** @var WriteCommand $command */
         foreach ($event->getCommandsForEntity(CategoryDefinition::ENTITY_NAME) as $command) {
-            if (!$command->hasField('parent_id')) {
+            if (!$command->hasField($field)) {
                 continue;
             }
 
