@@ -9,6 +9,7 @@ use Nosto\Model\Analytics\AnalyticsSearchMetadataForGraphql;
 use Nosto\NostoIntegration\Enums\ProductIdentifierOptions;
 use Nosto\NostoIntegration\Model\ConfigProvider;
 use Nosto\NostoIntegration\Model\Nosto\Account;
+use Nosto\NostoIntegration\Search\ListingDiagnostics;
 use Nosto\NostoIntegration\Search\ProductIdentifierResolver;
 use Nosto\NostoIntegration\Search\Request\Handler\SortHandlers\RecommendationSortingHandler;
 use Nosto\NostoIntegration\Search\Request\Handler\SortingHandlerService;
@@ -67,6 +68,8 @@ class ProductSearchRoute extends AbstractProductSearchRoute
         SalesChannelContext $context,
         Criteria $criteria,
     ): ProductSearchRouteResponse {
+        ListingDiagnostics::initialize($request, $this->configProvider, $context);
+        $listingStart = ListingDiagnostics::isEnabled($request) ? hrtime(true) : null;
         $originalRequest = Request::create(
             $request->getUri(),
             $request->getMethod(),
@@ -82,6 +85,7 @@ class ProductSearchRoute extends AbstractProductSearchRoute
 
         try {
             if (!SearchHelper::shouldHandleRequest($context, $this->configProvider, false, $request)) {
+                ListingDiagnostics::recordSource($request, ListingDiagnostics::LISTING_SOURCE, 'shopware-native');
                 $criteria->setTerm($query);
                 return $this->decorated->load($request, $context, $criteria);
             }
@@ -109,6 +113,7 @@ class ProductSearchRoute extends AbstractProductSearchRoute
             $this->listingProcessor->prepare($request, $criteria, $context);
 
             $result = $this->fetchProductsById($criteria, $context, $query, $request);
+            ListingDiagnostics::recordLoadedProducts($request, $result->count());
 
             $productListing = ProductListingResult::createFrom($result);
             $productListing->addCurrentFilter('search', $query);
@@ -121,6 +126,7 @@ class ProductSearchRoute extends AbstractProductSearchRoute
                     $context->getLanguageId(),
                 )
             ) {
+                ListingDiagnostics::recordSource($request, ListingDiagnostics::LISTING_SOURCE, 'shopware-fallback');
                 return $this->decorated->load($originalRequest, $originalContext, $originalCriteria);
             }
 
@@ -158,8 +164,14 @@ class ProductSearchRoute extends AbstractProductSearchRoute
                 ProductEvents::PRODUCT_SEARCH_RESULT,
             );
 
+            ListingDiagnostics::recordSource(
+                $request,
+                ListingDiagnostics::LISTING_SOURCE,
+                $productListing->count() ? 'nosto' : 'nosto-empty',
+            );
             return new ProductSearchRouteResponse($productListing);
         } catch (RoutingException $e) {
+            ListingDiagnostics::recordSource($request, ListingDiagnostics::LISTING_SOURCE, 'shopware-fallback');
             $this->logger->error('Routing exception occurred: ' . $e->getMessage());
             return $this->decorated->load(
                 $originalRequest,
@@ -167,12 +179,17 @@ class ProductSearchRoute extends AbstractProductSearchRoute
                 $originalCriteria ?? $criteria,
             );
         } catch (Exception $e) {
+            ListingDiagnostics::recordSource($request, ListingDiagnostics::LISTING_SOURCE, 'shopware-fallback');
             $this->logger->error('An unexpected error occurred: ' . $e->getMessage());
             return $this->decorated->load(
                 $originalRequest,
                 $originalContext ?? $context,
                 $originalCriteria ?? $criteria,
             );
+        } finally {
+            if ($listingStart !== null) {
+                ListingDiagnostics::recordInterval($request, 'listing', $listingStart, hrtime(true));
+            }
         }
     }
 
@@ -287,6 +304,10 @@ class ProductSearchRoute extends AbstractProductSearchRoute
             }
         }
 
-        return $this->fetchProducts($criteria, $salesChannelContext);
+        return ListingDiagnostics::measure(
+            $request,
+            'hydration',
+            fn () => $this->fetchProducts($criteria, $salesChannelContext),
+        );
     }
 }

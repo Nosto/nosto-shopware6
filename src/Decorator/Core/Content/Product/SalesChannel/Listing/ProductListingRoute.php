@@ -9,6 +9,7 @@ use Nosto\Model\Analytics\AnalyticsCategoryMetadata;
 use Nosto\NostoIntegration\Enums\ProductIdentifierOptions;
 use Nosto\NostoIntegration\Model\ConfigProvider;
 use Nosto\NostoIntegration\Model\Nosto\Account;
+use Nosto\NostoIntegration\Search\ListingDiagnostics;
 use Nosto\NostoIntegration\Traits\SearchResultHelper;
 use Nosto\NostoIntegration\Utils\NostoCriteriaFactory;
 use Nosto\NostoIntegration\Utils\SearchHelper;
@@ -64,6 +65,8 @@ class ProductListingRoute extends AbstractProductListingRoute
         SalesChannelContext $context,
         Criteria $criteria = null,
     ): ProductListingRouteResponse {
+        ListingDiagnostics::initialize($request, $this->configProvider, $context);
+        $listingStart = ListingDiagnostics::isEnabled($request) ? hrtime(true) : null;
         $originalRequest = Request::create(
             $request->getUri(),
             $request->getMethod(),
@@ -81,6 +84,7 @@ class ProductListingRoute extends AbstractProductListingRoute
 
             $isDefaultCategory = $categoryId === $context->getSalesChannel()->getNavigationCategoryId();
             if (!$shouldHandleRequest || $isDefaultCategory || !$this->isRouteSupported($request)) {
+                ListingDiagnostics::recordSource($request, ListingDiagnostics::LISTING_SOURCE, 'shopware-native');
                 SearchHelper::disableNostoWhenEnabled($context);
 
                 return $this->decorated->load($categoryId, $request, $context, $criteria);
@@ -110,9 +114,9 @@ class ProductListingRoute extends AbstractProductListingRoute
 
             $this->listingProcessor->prepare($request, $criteria, $context);
 
-            $productListing = ProductListingResult::createFrom(
-                $this->fetchProductsById($criteria, $context),
-            );
+            $result = $this->fetchProductsById($criteria, $context, $request);
+            ListingDiagnostics::recordLoadedProducts($request, $result->count());
+            $productListing = ProductListingResult::createFrom($result);
 
             if (!$productListing->getElements()
                 && $this->configProvider->isEnabledFallbackMechanism(
@@ -120,6 +124,7 @@ class ProductListingRoute extends AbstractProductListingRoute
                     $context->getLanguageId(),
                 )
             ) {
+                ListingDiagnostics::recordSource($request, ListingDiagnostics::LISTING_SOURCE, 'shopware-fallback');
                 return $this->decorated->load($categoryId, $originalRequest, $originalContext, $originalCriteria);
             }
 
@@ -137,8 +142,14 @@ class ProductListingRoute extends AbstractProductListingRoute
             );
 
             $this->sendImpressionAnalytics($context, $productListing, $category, $request);
+            ListingDiagnostics::recordSource(
+                $request,
+                ListingDiagnostics::LISTING_SOURCE,
+                $productListing->count() ? 'nosto' : 'nosto-empty',
+            );
             return new ProductListingRouteResponse($productListing);
         } catch (RoutingException $e) {
+            ListingDiagnostics::recordSource($request, ListingDiagnostics::LISTING_SOURCE, 'shopware-fallback');
             $this->logger->error('Routing exception occurred: ' . $e->getMessage());
             return $this->decorated->load(
                 $categoryId,
@@ -147,6 +158,7 @@ class ProductListingRoute extends AbstractProductListingRoute
                 $originalCriteria ?? $criteria,
             );
         } catch (Exception $e) {
+            ListingDiagnostics::recordSource($request, ListingDiagnostics::LISTING_SOURCE, 'shopware-fallback');
             $this->logger->error('An unexpected error occurred: ' . $e->getMessage());
             return $this->decorated->load(
                 $categoryId,
@@ -154,6 +166,10 @@ class ProductListingRoute extends AbstractProductListingRoute
                 $originalContext ?? $context,
                 $originalCriteria ?? $criteria,
             );
+        } finally {
+            if ($listingStart !== null) {
+                ListingDiagnostics::recordInterval($request, 'listing', $listingStart, hrtime(true));
+            }
         }
     }
 
@@ -306,11 +322,16 @@ class ProductListingRoute extends AbstractProductListingRoute
     private function fetchProductsById(
         Criteria $criteria,
         SalesChannelContext $salesChannelContext,
+        Request $request,
     ): EntitySearchResult {
         if (empty($criteria->getIds())) {
             return $this->createEmptySearchResult($criteria, $salesChannelContext->getContext());
         }
 
-        return $this->fetchProducts($criteria, $salesChannelContext);
+        return ListingDiagnostics::measure(
+            $request,
+            'hydration',
+            fn () => $this->fetchProducts($criteria, $salesChannelContext),
+        );
     }
 }

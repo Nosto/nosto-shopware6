@@ -113,6 +113,8 @@ class NostoConfigService
 
     public const ENABLE_FALLBACK_MECHANISM = 'enableFallbackMechanism';
 
+    public const ENABLE_LISTING_DIAGNOSTICS_HEADERS = 'enableListingDiagnosticsHeaders';
+
     public const ENABLE_MULTI_CURRENCY = 'enableMultiCurrency';
 
     public const SYNC_BATCH_SIZE = 'syncBatchSize';
