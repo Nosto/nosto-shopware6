@@ -2,17 +2,19 @@
 
 declare(strict_types=1);
 
-namespace Nosto\NostoIntegration\Tests\Unit\Decorator\Core;
+namespace Nosto\NostoIntegration\Tests\Unit\Search\Analytics;
 
-use Nosto\NostoIntegration\Decorator\Core\Content\Product\SalesChannel\Listing\ProductListingRoute;
 use Nosto\NostoIntegration\Enums\ProductIdentifierOptions;
 use Nosto\NostoIntegration\Model\ConfigProvider;
 use Nosto\NostoIntegration\Model\Nosto\Account;
+use Nosto\NostoIntegration\Search\Analytics\CategoryImpressionSender;
+use Nosto\NostoIntegration\Search\ListingDiagnostics;
+use Nosto\Operation\Category\AnalyticsCategoryTrackingGraphql;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Psr\Log\LoggerInterface;
 use Shopware\Core\Content\Category\CategoryEntity;
-use Shopware\Core\Content\Product\ProductCollection;
-use Shopware\Core\Content\Product\SalesChannel\Listing\ProductListingResult;
+use Shopware\Core\Content\Product\ProductEntity;
 use Shopware\Core\Content\Seo\SeoUrl\SeoUrlCollection;
 use Shopware\Core\Framework\Context;
 use Shopware\Core\Framework\DataAbstractionLayer\EntityRepository;
@@ -25,7 +27,7 @@ use Shopware\Core\System\SalesChannel\SalesChannelContext;
 use Shopware\Core\System\SalesChannel\SalesChannelEntity;
 use Symfony\Component\HttpFoundation\Request;
 
-final class ProductListingRouteImpressionTest extends TestCase
+final class CategoryImpressionSenderTest extends TestCase
 {
     public function testMissingAccountDoesNotBreakCategoryPage(): void
     {
@@ -87,6 +89,89 @@ final class ProductListingRouteImpressionTest extends TestCase
         $this->sendImpression('', null, $logger);
     }
 
+    /**
+     * @return iterable<string, array{0: ProductIdentifierOptions, 1: list<string>}>
+     */
+    public static function productIdentifiers(): iterable
+    {
+        yield 'product id' => [ProductIdentifierOptions::PRODUCT_ID, ['p2', 'p1']];
+        yield 'product number' => [ProductIdentifierOptions::PRODUCT_NUMBER, ['SW-p2', 'SW-p1']];
+    }
+
+    /**
+     * @param list<string> $expectedIds
+     */
+    #[DataProvider('productIdentifiers')]
+    public function testSendsTheProductsInTheGivenOrder(
+        ProductIdentifierOptions $productIdentifier,
+        array $expectedIds,
+    ): void {
+        $configProvider = $this->createMock(ConfigProvider::class);
+        $configProvider->method('isEnabledListingDiagnosticsHeaders')->willReturn(true);
+        $configProvider->method('getAccountId')->willReturn('account-id');
+        $configProvider->method('getAppToken')->willReturn('app-token');
+        $configProvider->method('getProductIdentifier')->willReturn($productIdentifier);
+
+        $accountProvider = $this->createMock(Account\Provider::class);
+        $accountProvider->method('get')->willReturn($this->createMock(Account::class));
+
+        $logger = $this->createMock(LoggerInterface::class);
+        $logger->expects(self::never())->method('error');
+
+        $tracker = $this->createMock(AnalyticsCategoryTrackingGraphql::class);
+        $tracker->expects(self::once())
+            ->method('impression')
+            ->with(self::anything(), $expectedIds, 3, self::anything());
+
+        $sender = new class($configProvider, $logger, $accountProvider, $tracker) extends CategoryImpressionSender {
+            public function __construct(
+                ConfigProvider $configProvider,
+                LoggerInterface $logger,
+                Account\Provider $accountProvider,
+                private readonly AnalyticsCategoryTrackingGraphql $tracker,
+            ) {
+                parent::__construct($configProvider, $logger, $accountProvider);
+            }
+
+            protected function createTracker(
+                string $merchantId,
+                string $sessionId,
+                ?string $userAgent,
+                string $appToken,
+                Account $account,
+                string $host,
+            ): AnalyticsCategoryTrackingGraphql {
+                return $this->tracker;
+            }
+        };
+
+        $context = $this->createMock(SalesChannelContext::class);
+        $context->method('getContext')->willReturn(Context::createDefaultContext());
+        $context->method('getSalesChannelId')->willReturn('sales-channel-id');
+        $context->method('getLanguageId')->willReturn('language-id');
+
+        $request = Request::create('/category');
+        $request->cookies->set('2c_cId', 'session-id');
+        ListingDiagnostics::initialize($request, $configProvider, $context);
+
+        $category = new CategoryEntity();
+        $category->setId('category-id');
+        $category->setSeoUrls(new SeoUrlCollection());
+
+        $sender->send($context, [$this->createProduct('p2'), $this->createProduct('p1')], $category, 3, $request);
+
+        self::assertArrayHasKey('analytics', ListingDiagnostics::requestTimings($request));
+    }
+
+    private function createProduct(string $id): ProductEntity
+    {
+        $product = new ProductEntity();
+        $product->setId($id);
+        $product->setProductNumber('SW-' . $id);
+
+        return $product;
+    }
+
     private function sendImpression(string $appToken, ?Account $account, LoggerInterface $logger): void
     {
         $configProvider = $this->createMock(ConfigProvider::class);
@@ -97,16 +182,7 @@ final class ProductListingRouteImpressionTest extends TestCase
         $accountProvider = $this->createMock(Account\Provider::class);
         $accountProvider->method('get')->willReturn($account);
 
-        // Only these three dependencies are used by sendImpressionAnalytics.
-        $reflection = new \ReflectionClass(ProductListingRoute::class);
-        $route = $reflection->newInstanceWithoutConstructor();
-        foreach ([
-            'configProvider' => $configProvider,
-            'logger' => $logger,
-            'accountProvider' => $accountProvider,
-        ] as $name => $dependency) {
-            $reflection->getProperty($name)->setValue($route, $dependency);
-        }
+        $sender = new CategoryImpressionSender($configProvider, $logger, $accountProvider);
 
         $context = $this->createMock(SalesChannelContext::class);
         $context->method('getContext')->willReturn(Context::createDefaultContext());
@@ -116,19 +192,9 @@ final class ProductListingRouteImpressionTest extends TestCase
         $request = Request::create('/category');
         $request->cookies->set('2c_cId', 'session-id');
 
-        $listing = new ProductListingResult(
-            'product',
-            0,
-            new ProductCollection(),
-            null,
-            new Criteria(),
-            Context::createDefaultContext(),
-        );
-
         $category = new CategoryEntity();
         $category->setSeoUrls(new SeoUrlCollection());
 
-        $method = new \ReflectionMethod($route, 'sendImpressionAnalytics');
-        $method->invoke($route, $context, $listing, $category, $request);
+        $sender->send($context, [], $category, 1, $request);
     }
 }

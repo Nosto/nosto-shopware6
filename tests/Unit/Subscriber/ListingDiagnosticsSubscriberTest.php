@@ -18,12 +18,9 @@ use PHPUnit\Framework\TestCase;
 use Psr\Log\NullLogger;
 use RuntimeException;
 use Shopware\Core\Content\Product\ProductCollection;
-use Shopware\Core\Content\Product\SalesChannel\Listing\Processor\AbstractListingProcessor;
-use Shopware\Core\Content\Product\SalesChannel\Listing\Processor\CompositeListingProcessor;
 use Shopware\Core\Content\Product\SalesChannel\Listing\ProductListingResult;
 use Shopware\Core\Content\Product\SalesChannel\Search\AbstractProductSearchRoute;
 use Shopware\Core\Content\Product\SalesChannel\Search\ProductSearchRouteResponse;
-use Shopware\Core\Content\Product\SalesChannel\Sorting\ProductSortingCollection;
 use Shopware\Core\Content\Product\SearchKeyword\ProductSearchBuilderInterface;
 use Shopware\Core\Framework\Context;
 use Shopware\Core\Framework\DataAbstractionLayer\Search\Criteria;
@@ -35,7 +32,6 @@ use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\Response;
 use Symfony\Component\HttpKernel\Event\ResponseEvent;
 use Symfony\Component\HttpKernel\HttpKernelInterface;
-use Symfony\Contracts\EventDispatcher\EventDispatcherInterface;
 
 final class ListingDiagnosticsSubscriberTest extends TestCase
 {
@@ -172,8 +168,8 @@ final class ListingDiagnosticsSubscriberTest extends TestCase
         $config->method('isEnabledListingDiagnosticsHeaders')->willReturn(true);
         $config->method('isEnabledFallbackMechanism')->willReturn($fallbackEnabled);
 
-        $processor = $this->createMock(AbstractListingProcessor::class);
-        $processor->expects(self::once())->method('prepare')->willReturnCallback(
+        $searchBuilder = $this->createMock(ProductSearchBuilderInterface::class);
+        $searchBuilder->expects(self::once())->method('build')->willReturnCallback(
             static function (Request $request) use ($nostoFailed): void {
                 if ($nostoFailed) {
                     ListingDiagnostics::recordListingOutcome($request, 'nosto-error');
@@ -186,12 +182,6 @@ final class ListingDiagnosticsSubscriberTest extends TestCase
                 ]), isListingResponse: true);
             },
         );
-        $processor->method('process')->willReturnCallback(
-            static function (Request $request, ProductListingResult $result): void {
-                $result->setAvailableSortings(new ProductSortingCollection());
-            },
-        );
-
         $fallbackResponse = new ProductSearchRouteResponse(new ProductListingResult(
             'product',
             0,
@@ -206,10 +196,8 @@ final class ListingDiagnosticsSubscriberTest extends TestCase
 
         $route = new ProductSearchRoute(
             $decorated,
-            $this->createMock(EventDispatcherInterface::class),
-            $this->createMock(ProductSearchBuilderInterface::class),
+            $searchBuilder,
             $this->createMock(SalesChannelRepository::class),
-            new CompositeListingProcessor([$processor]),
             $config,
             new NullLogger(),
             $this->createMock(SortingHandlerService::class),

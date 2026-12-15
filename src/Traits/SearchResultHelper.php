@@ -6,6 +6,8 @@ namespace Nosto\NostoIntegration\Traits;
 
 use Nosto\NostoIntegration\Struct\Pagination;
 use Shopware\Core\Content\Product\ProductEntity;
+use Shopware\Core\Content\Product\SalesChannel\Listing\ProductListingResult;
+use Shopware\Core\Content\Product\SalesChannel\Sorting\ProductSortingCollection;
 use Shopware\Core\Framework\Context;
 use Shopware\Core\Framework\DataAbstractionLayer\EntityCollection;
 use Shopware\Core\Framework\DataAbstractionLayer\Search\AggregationResult\AggregationResultCollection;
@@ -137,6 +139,74 @@ trait SearchResultHelper
         }
 
         return $sorted;
+    }
+
+    /**
+     * The page of the results Nosto returned, from the offset and limit of the Nosto request
+     * (stored by AbstractRequestHandler::setPagination()). The listing processors set the page on the
+     * result only after the Nosto route has returned, so it is not available from the result yet.
+     */
+    protected function getNostoResultPage(Criteria $criteria, Request $request): int
+    {
+        $pagination = $criteria->getExtension('nostoPagination');
+        if ($pagination instanceof Pagination
+            && $pagination->getOffset() !== null
+            && $pagination->getLimit() !== null
+            && $pagination->getLimit() > 0
+        ) {
+            return intdiv($pagination->getOffset(), $pagination->getLimit()) + 1;
+        }
+
+        return $this->getPage($request);
+    }
+
+    /**
+     * The available sortings are set on the result by the core sorting processor, which runs in the outer
+     * Resolve(d)Criteria route after the Nosto route returns. It copies them from the result criteria's
+     * "sortings" extension, so the sorting is removed there.
+     */
+    protected function removeAvailableSorting(ProductListingResult $productListing, string $key): void
+    {
+        $sortings = $productListing->getCriteria()->getExtension('sortings');
+        if ($sortings instanceof ProductSortingCollection) {
+            $sortings->removeByKey($key);
+        }
+    }
+
+    /**
+     * For two sortings that return the same products in the same order: when the request is sorted by one of them
+     * (e.g. an old link) but only the other is offered, the request is treated as sorted by the offered one. The core
+     * sorting processor, which runs after the Nosto route returns, then selects it instead of falling back to the
+     * listing default.
+     */
+    protected function replaceRequestedSorting(
+        Request $request,
+        ProductListingResult $productListing,
+        string $key,
+        string $equivalentKey,
+    ): void {
+        $sortings = $productListing->getCriteria()->getExtension('sortings');
+        if (!$sortings instanceof ProductSortingCollection) {
+            return;
+        }
+
+        $isKeyOffered = $sortings->getByKey($key) !== null;
+        $isEquivalentKeyOffered = $sortings->getByKey($equivalentKey) !== null;
+        if ($isKeyOffered === $isEquivalentKeyOffered) {
+            // Both offered: nothing to replace. Neither offered: nothing to replace it with.
+            return;
+        }
+
+        $offeredKey = $isKeyOffered ? $key : $equivalentKey;
+        $removedKey = $isKeyOffered ? $equivalentKey : $key;
+
+        // The bags the core processor reads "order" from, in its order (attributes: deprecated in Shopware 6.7).
+        // all() instead of get(): get() throws for an array value.
+        foreach ([$request->attributes, $request->query, $request->request] as $parameters) {
+            if (($parameters->all()['order'] ?? null) === $removedKey) {
+                $parameters->set('order', $offeredKey);
+            }
+        }
     }
 
     private function getPage(Request $request): int
