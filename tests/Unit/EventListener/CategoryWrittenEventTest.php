@@ -24,6 +24,7 @@ use Shopware\Core\Framework\DataAbstractionLayer\Event\EntityWrittenEvent;
 use Shopware\Core\Framework\DataAbstractionLayer\Search\AggregationResult\AggregationResultCollection;
 use Shopware\Core\Framework\DataAbstractionLayer\Search\Criteria;
 use Shopware\Core\Framework\DataAbstractionLayer\Search\EntitySearchResult;
+use Shopware\Core\Framework\DataAbstractionLayer\Write\Command\DeleteCommand;
 use Shopware\Core\Framework\DataAbstractionLayer\Write\Command\InsertCommand;
 use Shopware\Core\Framework\DataAbstractionLayer\Write\Command\UpdateCommand;
 use Shopware\Core\Framework\DataAbstractionLayer\Write\Command\WriteCommand;
@@ -172,6 +173,30 @@ final class CategoryWrittenEventTest extends TestCase
         $this->runWrite([$this->updateCommand(['updated_at'])], [$translation], [
             $this->dynamic($streamId, name: 'Shoes'),
             $this->dynamic($streamId, name: 'Sneakers'),
+        ]);
+
+        self::assertSame(
+            [[EventsWriter::DYNAMIC_CATEGORY_PRODUCT_STREAM_ENTITY_NAME, $streamId]],
+            $this->writtenEvents,
+        );
+    }
+
+    public function testQueuesWholeGroupWhenTranslationIsDeleted(): void
+    {
+        $streamId = Uuid::randomHex();
+        $translation = $this->command(
+            DeleteCommand::class,
+            [],
+            CategoryTranslationDefinition::ENTITY_NAME,
+            [
+                'category_id' => Uuid::fromHexToBytes($this->categoryId),
+                'language_id' => Uuid::randomBytes(),
+            ],
+        );
+
+        $this->runWrite([], [$translation], [
+            $this->dynamic($streamId, name: 'Schuhe'),
+            $this->dynamic($streamId, name: 'Shoes'),
         ]);
 
         self::assertSame(
