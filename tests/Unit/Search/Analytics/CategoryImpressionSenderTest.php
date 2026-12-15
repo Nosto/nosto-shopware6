@@ -8,6 +8,7 @@ use Nosto\NostoIntegration\Enums\ProductIdentifierOptions;
 use Nosto\NostoIntegration\Model\ConfigProvider;
 use Nosto\NostoIntegration\Model\Nosto\Account;
 use Nosto\NostoIntegration\Search\Analytics\CategoryImpressionSender;
+use Nosto\NostoIntegration\Search\ListingDiagnostics;
 use Nosto\Operation\Category\AnalyticsCategoryTrackingGraphql;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
@@ -106,6 +107,7 @@ final class CategoryImpressionSenderTest extends TestCase
         array $expectedIds,
     ): void {
         $configProvider = $this->createMock(ConfigProvider::class);
+        $configProvider->method('isEnabledListingDiagnosticsHeaders')->willReturn(true);
         $configProvider->method('getAccountId')->willReturn('account-id');
         $configProvider->method('getAppToken')->willReturn('app-token');
         $configProvider->method('getProductIdentifier')->willReturn($productIdentifier);
@@ -150,12 +152,15 @@ final class CategoryImpressionSenderTest extends TestCase
 
         $request = Request::create('/category');
         $request->cookies->set('2c_cId', 'session-id');
+        ListingDiagnostics::initialize($request, $configProvider, $context);
 
         $category = new CategoryEntity();
         $category->setId('category-id');
         $category->setSeoUrls(new SeoUrlCollection());
 
         $sender->send($context, [$this->createProduct('p2'), $this->createProduct('p1')], $category, 3, $request);
+
+        self::assertArrayHasKey('analytics', ListingDiagnostics::requestTimings($request));
     }
 
     private function createProduct(string $id): ProductEntity

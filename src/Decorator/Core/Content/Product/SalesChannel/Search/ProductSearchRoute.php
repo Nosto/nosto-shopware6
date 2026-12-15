@@ -9,6 +9,7 @@ use Nosto\Model\Analytics\AnalyticsSearchMetadataForGraphql;
 use Nosto\NostoIntegration\Enums\ProductIdentifierOptions;
 use Nosto\NostoIntegration\Model\ConfigProvider;
 use Nosto\NostoIntegration\Model\Nosto\Account;
+use Nosto\NostoIntegration\Search\ListingDiagnostics;
 use Nosto\NostoIntegration\Search\ProductIdentifierResolver;
 use Nosto\NostoIntegration\Search\Request\Handler\SortHandlers\RecommendationSortingHandler;
 use Nosto\NostoIntegration\Search\Request\Handler\SortingHandlerService;
@@ -61,6 +62,7 @@ class ProductSearchRoute extends AbstractProductSearchRoute
         SalesChannelContext $context,
         Criteria $criteria,
     ): ProductSearchRouteResponse {
+        ListingDiagnostics::initialize($request, $this->configProvider, $context);
         $originalRequest = Request::create(
             $request->getUri(),
             $request->getMethod(),
@@ -76,6 +78,7 @@ class ProductSearchRoute extends AbstractProductSearchRoute
 
         try {
             if (!SearchHelper::shouldHandleRequest($context, $this->configProvider, false, $request)) {
+                ListingDiagnostics::recordSource($request, ListingDiagnostics::LISTING_SOURCE, 'shopware-native');
                 $criteria->setTerm($query);
                 return $this->decorated->load($request, $context, $criteria);
             }
@@ -104,6 +107,7 @@ class ProductSearchRoute extends AbstractProductSearchRoute
             // ResolvedCriteriaProductSearchRoute, which wraps this decorator. Running them here as well
             // would process every search result twice.
             $result = $this->fetchProductsById($criteria, $context, $query, $request);
+            ListingDiagnostics::recordLoadedProducts($request, $result->count());
 
             $productListing = ProductListingResult::createFrom($result);
             $productListing->addCurrentFilter('search', $query);
@@ -117,6 +121,7 @@ class ProductSearchRoute extends AbstractProductSearchRoute
                     $context->getLanguageId(),
                 )
             ) {
+                ListingDiagnostics::recordSource($request, ListingDiagnostics::LISTING_SOURCE, 'shopware-fallback');
                 return $this->decorated->load($originalRequest, $originalContext, $originalCriteria);
             }
 
@@ -146,8 +151,10 @@ class ProductSearchRoute extends AbstractProductSearchRoute
                 RecommendationSortingHandler::MERCHANDISING_SORTING_KEY,
             );
 
+            ListingDiagnostics::recordSource($request, ListingDiagnostics::LISTING_SOURCE, 'nosto');
             return new ProductSearchRouteResponse($productListing);
         } catch (RoutingException $e) {
+            ListingDiagnostics::recordSource($request, ListingDiagnostics::LISTING_SOURCE, 'shopware-fallback');
             $this->logger->error('Routing exception occurred: ' . $e->getMessage());
             return $this->decorated->load(
                 $originalRequest,
@@ -156,6 +163,7 @@ class ProductSearchRoute extends AbstractProductSearchRoute
             );
         } catch (\Throwable $e) {
             // \Throwable, so PHP errors (e.g. a TypeError) also fall back to the Shopware search instead of a 500.
+            ListingDiagnostics::recordSource($request, ListingDiagnostics::LISTING_SOURCE, 'shopware-fallback');
             $this->logger->error('An unexpected error occurred: ' . $e->getMessage());
             return $this->decorated->load(
                 $originalRequest,
@@ -246,7 +254,16 @@ class ProductSearchRoute extends AbstractProductSearchRoute
                     'nosto_search_type_reason' => $searchTypeReason,
                 ],
             ));
-            $tracker->impression($metadata, $productIds, $page, SearchHelper::getABTestsFromCookie($request));
+            ListingDiagnostics::measure(
+                $request,
+                'analytics',
+                fn () => $tracker->impression(
+                    $metadata,
+                    $productIds,
+                    $page,
+                    SearchHelper::getABTestsFromCookie($request),
+                ),
+            );
         } catch (\Throwable $e) {
             //@ToDo maybe send the the error to the nosto
             //Just log the error and proceed
@@ -276,6 +293,10 @@ class ProductSearchRoute extends AbstractProductSearchRoute
             }
         }
 
-        return $this->fetchProducts($criteria, $salesChannelContext);
+        return ListingDiagnostics::measure(
+            $request,
+            'hydration',
+            fn () => $this->fetchProducts($criteria, $salesChannelContext),
+        );
     }
 }
