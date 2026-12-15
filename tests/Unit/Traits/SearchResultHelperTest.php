@@ -156,12 +156,90 @@ final class SearchResultHelperTest extends TestCase
         self::assertNull($listing->getCriteria()->getExtension('sortings'));
     }
 
+    /**
+     * @return iterable<string, array{0: list<string>, 1: string, 2: mixed, 3: mixed}>
+     */
+    public static function requestedSortings(): iterable
+    {
+        // offered sortings, request bag, requested order, expected order
+        yield 'score removed, sorted by score' => [[
+            'name-asc', 'nosto-recommendation'],
+            'query',
+            'score',
+            'nosto-recommendation',
+        ];
+        yield 'merchandising removed, sorted by merchandising' => [[
+            'name-asc', 'score'],
+            'query',
+            'nosto-recommendation',
+            'score',
+        ];
+        yield 'sorted by score in the POST body' => [[
+            'nosto-recommendation'],
+            'request',
+            'score',
+            'nosto-recommendation',
+        ];
+        yield 'sorted by score in the attributes' => [[
+            'nosto-recommendation'],
+            'attributes',
+            'score',
+            'nosto-recommendation',
+        ];
+        yield 'sorted by another sorting' => [['name-asc', 'nosto-recommendation'], 'query', 'name-asc', 'name-asc'];
+        yield 'sorted by the offered sorting' => [[
+            'nosto-recommendation'],
+            'query',
+            'nosto-recommendation',
+            'nosto-recommendation',
+        ];
+        yield 'both offered' => [['score', 'nosto-recommendation'], 'query', 'score', 'score'];
+        yield 'neither offered' => [['name-asc'], 'query', 'score', 'score'];
+        yield 'array value' => [['nosto-recommendation'], 'query', ['score'], ['score']];
+    }
+
+    /**
+     * @param list<string> $offeredKeys
+     */
+    #[DataProvider('requestedSortings')]
+    public function testReplaceRequestedSorting(
+        array $offeredKeys,
+        string $bag,
+        mixed $order,
+        mixed $expectedOrder,
+    ): void {
+        $sortings = new ProductSortingCollection();
+        foreach ($offeredKeys as $key) {
+            $sorting = new ProductSortingEntity();
+            $sorting->setId(md5($key));
+            $sorting->setKey($key);
+            $sortings->add($sorting);
+        }
+        $criteria = new Criteria();
+        $criteria->addExtension('sortings', $sortings);
+        $listing = new ProductListingResult(
+            'product',
+            0,
+            new ProductCollection(),
+            null,
+            $criteria,
+            Context::createDefaultContext(),
+        );
+        $request = new Request();
+        $request->{$bag}->set('order', $order);
+
+        $this->createHelper()->replaceRequestedSorting($request, $listing, 'score', 'nosto-recommendation');
+
+        self::assertSame($expectedOrder, $request->{$bag}->all()['order']);
+    }
+
     private function createHelper(): object
     {
         return new class() {
             use SearchResultHelper {
                 getNostoResultPage as public;
                 removeAvailableSorting as public;
+                replaceRequestedSorting as public;
             }
         };
     }

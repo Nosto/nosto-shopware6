@@ -173,6 +173,42 @@ trait SearchResultHelper
         }
     }
 
+    /**
+     * For two sortings that return the same products in the same order: when the request is sorted by one of them
+     * (e.g. an old link) but only the other is offered, the request is treated as sorted by the offered one. The core
+     * sorting processor, which runs after the Nosto route returns, then selects it instead of falling back to the
+     * listing default.
+     */
+    protected function replaceRequestedSorting(
+        Request $request,
+        ProductListingResult $productListing,
+        string $key,
+        string $equivalentKey,
+    ): void {
+        $sortings = $productListing->getCriteria()->getExtension('sortings');
+        if (!$sortings instanceof ProductSortingCollection) {
+            return;
+        }
+
+        $isKeyOffered = $sortings->getByKey($key) !== null;
+        $isEquivalentKeyOffered = $sortings->getByKey($equivalentKey) !== null;
+        if ($isKeyOffered === $isEquivalentKeyOffered) {
+            // Both offered: nothing to replace. Neither offered: nothing to replace it with.
+            return;
+        }
+
+        $offeredKey = $isKeyOffered ? $key : $equivalentKey;
+        $removedKey = $isKeyOffered ? $equivalentKey : $key;
+
+        // The bags the core processor reads "order" from, in its order (attributes: deprecated in Shopware 6.7).
+        // all() instead of get(): get() throws for an array value.
+        foreach ([$request->attributes, $request->query, $request->request] as $parameters) {
+            if (($parameters->all()['order'] ?? null) === $removedKey) {
+                $parameters->set('order', $offeredKey);
+            }
+        }
+    }
+
     private function getPage(Request $request): int
     {
         $page = $request->query->getInt('p', 1);

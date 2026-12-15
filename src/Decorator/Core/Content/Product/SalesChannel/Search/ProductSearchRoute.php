@@ -138,6 +138,13 @@ class ProductSearchRoute extends AbstractProductSearchRoute
             } else {
                 $this->removeAvailableSorting($productListing, RecommendationSortingHandler::MERCHANDISING_SORTING_KEY);
             }
+            // Both return Nosto's relevance order: a request sorted by the removed one selects the one still offered.
+            $this->replaceRequestedSorting(
+                $request,
+                $productListing,
+                ResolvedCriteriaProductSearchRoute::DEFAULT_SEARCH_SORT,
+                RecommendationSortingHandler::MERCHANDISING_SORTING_KEY,
+            );
 
             return new ProductSearchRouteResponse($productListing);
         } catch (RoutingException $e) {
