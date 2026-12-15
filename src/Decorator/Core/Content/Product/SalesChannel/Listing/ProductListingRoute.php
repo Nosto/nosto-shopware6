@@ -4,28 +4,20 @@ declare(strict_types=1);
 
 namespace Nosto\NostoIntegration\Decorator\Core\Content\Product\SalesChannel\Listing;
 
-use Exception;
-use Nosto\Model\Analytics\AnalyticsCategoryMetadata;
-use Nosto\NostoIntegration\Enums\ProductIdentifierOptions;
 use Nosto\NostoIntegration\Model\ConfigProvider;
-use Nosto\NostoIntegration\Model\Nosto\Account;
 use Nosto\NostoIntegration\Search\ListingDiagnostics;
+use Nosto\NostoIntegration\Struct\CategoryImpression;
 use Nosto\NostoIntegration\Traits\SearchResultHelper;
 use Nosto\NostoIntegration\Utils\NostoCriteriaFactory;
 use Nosto\NostoIntegration\Utils\SearchHelper;
-use Nosto\Operation\Category\AnalyticsCategoryTrackingGraphql;
 use Psr\Log\LoggerInterface;
 use Shopware\Core\Content\Category\CategoryDefinition;
 use Shopware\Core\Content\Category\CategoryEntity;
 use Shopware\Core\Content\Product\Aggregate\ProductVisibility\ProductVisibilityDefinition;
-use Shopware\Core\Content\Product\Events\ProductListingResultEvent;
-use Shopware\Core\Content\Product\ProductEntity;
 use Shopware\Core\Content\Product\SalesChannel\Listing\AbstractProductListingRoute;
-use Shopware\Core\Content\Product\SalesChannel\Listing\Processor\CompositeListingProcessor;
 use Shopware\Core\Content\Product\SalesChannel\Listing\ProductListingResult;
 use Shopware\Core\Content\Product\SalesChannel\Listing\ProductListingRouteResponse;
 use Shopware\Core\Content\Product\SalesChannel\ProductAvailableFilter;
-use Shopware\Core\Content\Product\SalesChannel\Search\ResolvedCriteriaProductSearchRoute;
 use Shopware\Core\Content\ProductStream\Service\ProductStreamBuilderInterface;
 use Shopware\Core\Framework\DataAbstractionLayer\EntityRepository;
 use Shopware\Core\Framework\DataAbstractionLayer\Search\Criteria;
@@ -35,7 +27,6 @@ use Shopware\Core\Framework\Routing\RoutingException;
 use Shopware\Core\System\SalesChannel\Entity\SalesChannelRepository;
 use Shopware\Core\System\SalesChannel\SalesChannelContext;
 use Symfony\Component\HttpFoundation\Request;
-use Symfony\Contracts\EventDispatcher\EventDispatcherInterface;
 
 class ProductListingRoute extends AbstractProductListingRoute
 {
@@ -46,11 +37,8 @@ class ProductListingRoute extends AbstractProductListingRoute
         private readonly SalesChannelRepository $salesChannelProductRepository,
         private readonly EntityRepository $categoryRepository,
         private readonly ProductStreamBuilderInterface $productStreamBuilder,
-        private readonly CompositeListingProcessor $listingProcessor,
         private readonly ConfigProvider $configProvider,
         private readonly LoggerInterface $logger,
-        private readonly Account\Provider $accountProvider,
-        private readonly EventDispatcherInterface $eventDispatcher,
     ) {
     }
 
@@ -63,7 +51,7 @@ class ProductListingRoute extends AbstractProductListingRoute
         string $categoryId,
         Request $request,
         SalesChannelContext $context,
-        Criteria $criteria = null,
+        Criteria $criteria,
     ): ProductListingRouteResponse {
         ListingDiagnostics::initialize($request, $this->configProvider, $context);
         $originalRequest = Request::create(
@@ -75,187 +63,103 @@ class ProductListingRoute extends AbstractProductListingRoute
             $request->server->all(),
             $request->getContent(),
         );
-        $originalContext = null;
-        $originalCriteria = null;
+        // What Shopware's listing is loaded with when Nosto does not handle the request.
+        $fallbackRequest = $originalRequest;
+        $fallbackContext = $context;
+        $fallbackCriteria = $criteria;
 
         try {
             $shouldHandleRequest = SearchHelper::shouldHandleRequest($context, $this->configProvider, true, $request);
 
             $isDefaultCategory = $categoryId === $context->getSalesChannel()->getNavigationCategoryId();
             if (!$shouldHandleRequest || $isDefaultCategory || !$this->isRouteSupported($request)) {
-                ListingDiagnostics::recordSource($request, ListingDiagnostics::LISTING_SOURCE, 'shopware-native');
                 SearchHelper::disableNostoWhenEnabled($context);
+                $fallbackRequest = $request;
+            } else {
+                $fallbackContext = clone $context;
+                $fallbackCriteria = clone $criteria;
 
-                return $this->decorated->load($categoryId, $request, $context, $criteria);
-            }
-
-            $originalContext = clone $context;
-            $originalCriteria = $criteria !== null ? clone $criteria : null;
-
-            $criteria->addFilter(
-                new ProductAvailableFilter(
-                    $context->getSalesChannel()->getId(),
-                    ProductVisibilityDefinition::VISIBILITY_ALL,
-                ),
-            );
-            /** @var CategoryEntity $category */
-            $categoryCriteria = NostoCriteriaFactory::createWithIds([$categoryId]);
-            $categoryCriteria->addAssociation('seoUrls');
-            $criteria->addAssociation('options.group');
-
-            /** @var CategoryEntity $category */
-            $category = $this->categoryRepository->search(
-                $categoryCriteria,
-                $context->getContext(),
-            )->first();
-
-            $streamId = $this->extendCriteria($context, $criteria, $category);
-
-            $this->listingProcessor->prepare($request, $criteria, $context);
-
-            $result = $this->fetchProductsById($criteria, $context, $request);
-            ListingDiagnostics::recordLoadedProducts($request, $result->count());
-            $productListing = ProductListingResult::createFrom($result);
-
-            if (!$productListing->getElements()
-                && $this->configProvider->isEnabledFallbackMechanism(
-                    $context->getSalesChannelId(),
-                    $context->getLanguageId(),
-                )
-            ) {
-                ListingDiagnostics::recordSource($request, ListingDiagnostics::LISTING_SOURCE, 'shopware-fallback');
-                return $this->decorated->load($categoryId, $originalRequest, $originalContext, $originalCriteria);
-            }
-
-            $productListing->addCurrentFilter('navigationId', $categoryId);
-            $productListing->setStreamId($streamId);
-
-            $this->listingProcessor->process($request, $productListing, $context);
-
-            $productListing->getAvailableSortings()->removeByKey(
-                ResolvedCriteriaProductSearchRoute::DEFAULT_SEARCH_SORT,
-            );
-
-            $this->eventDispatcher->dispatch(
-                new ProductListingResultEvent($request, $productListing, $context),
-            );
-
-            $this->sendImpressionAnalytics($context, $productListing, $category, $request);
-            ListingDiagnostics::recordSource($request, ListingDiagnostics::LISTING_SOURCE, 'nosto');
-            return new ProductListingRouteResponse($productListing);
-        } catch (RoutingException $e) {
-            ListingDiagnostics::recordSource($request, ListingDiagnostics::LISTING_SOURCE, 'shopware-fallback');
-            $this->logger->error('Routing exception occurred: ' . $e->getMessage());
-            return $this->decorated->load(
-                $categoryId,
-                $originalRequest,
-                $originalContext ?? $context,
-                $originalCriteria ?? $criteria,
-            );
-        } catch (Exception $e) {
-            ListingDiagnostics::recordSource($request, ListingDiagnostics::LISTING_SOURCE, 'shopware-fallback');
-            $this->logger->error('An unexpected error occurred: ' . $e->getMessage());
-            return $this->decorated->load(
-                $categoryId,
-                $originalRequest,
-                $originalContext ?? $context,
-                $originalCriteria ?? $criteria,
-            );
-        }
-    }
-
-    private function sendImpressionAnalytics(
-        SalesChannelContext $context,
-        ProductListingResult $productListing,
-        CategoryEntity $category,
-        Request $request,
-    ): void {
-        try {
-            $merchantId = $this->configProvider->getAccountId(
-                $context->getSalesChannelId(),
-                $context->getLanguageId(),
-            );
-            $appToken = $this->configProvider->getAppToken(
-                $context->getSalesChannelId(),
-                $context->getLanguageId(),
-            );
-            if (!$appToken) {
-                throw new Exception('No app token found for the current sales channel and language.');
-            }
-            $domain = null;
-            if ($domains = $context->getSalesChannel()->getDomains()) {
-                $domainId = (string) $this->configProvider->getDomainId(
-                    $context->getSalesChannelId(),
-                    $context->getLanguageId(),
-                );
-
-                $domain = $domains->has($domainId) ? $domains->get($domainId) : $domains->first();
-            }
-            $url = '';
-            if ($category->getSeoUrls()->getElements() && $domain) {
-                foreach ($category->getSeoUrls()->getElements() as $seoUrl) {
-                    if ($seoUrl->getLanguageId() === $context->getLanguageId()
-                        && $seoUrl->getSalesChannelId() === $context->getSalesChannelId()
-                        && $seoUrl->getIsCanonical()
-                    ) {
-                        $url = rtrim($seoUrl->getSeoPathInfo(), '/');
-                        break;
-                    }
+                $response = $this->loadFromNosto($categoryId, $request, $context, $criteria);
+                if ($response !== null) {
+                    return $response;
                 }
             }
-            $fullCategoryPath = '/' . $url;
-            $productIdentifier = $this->configProvider->getProductIdentifier(
-                $context->getSalesChannelId(),
-                $context->getLanguageId(),
-            );
-            $productIds = array_map(
-                fn (ProductEntity $product) => $productIdentifier === ProductIdentifierOptions::PRODUCT_NUMBER ? $product->getProductNumber() : $product->getId(),
-                array_values($productListing->getElements()),
-            );
-            //php changes the . to _ in the cookie
-            $sessionId = $request->cookies->get("2c_cId");
-            if (!$sessionId) {
-                return;
-            }
-            $userAgent = $request->headers->get('User-Agent');
-            $account = $this->accountProvider->get(
-                $context->getContext(),
-                $context->getSalesChannelId(),
-                $context->getLanguageId(),
-            );
-            if (!$account) {
-                throw new Exception('No Nosto account found for the current sales channel and language.');
-            }
-            $tracker = new AnalyticsCategoryTrackingGraphql(
-                $merchantId,
-                $sessionId,
-                $userAgent,
-                $appToken,
-                $account->getNostoAccount(),
-                $request->getHost(),
-            );
-            $page = $productListing->getPage();
-            $metadata = new AnalyticsCategoryMetadata(
-                //Either category or categoryId are needed
-                $fullCategoryPath,
-                $category->getId() ?? null,
-            );
-
-            ListingDiagnostics::measure(
-                $request,
-                'analytics',
-                fn () => $tracker->impression(
-                    $metadata,
-                    $productIds,
-                    $page,
-                    SearchHelper::getABTestsFromCookie($request),
-                ),
-            );
+        } catch (RoutingException $e) {
+            $this->logger->error('Routing exception occurred: ' . $e->getMessage());
         } catch (\Throwable $e) {
-            //@ToDo maybe send the the error to the nosto
-            //Just log the error and proceed
-            $this->logger->error('Unable to send category impression analytics due to:' . $e->getMessage());
+            // \Throwable, so PHP errors (e.g. a TypeError) also fall back to the Shopware listing instead of a 500.
+            $this->logger->error('An unexpected error occurred: ' . $e->getMessage());
         }
+
+        // Outside the try: errors of Shopware's own listing (e.g. an unknown category) reach the caller, instead of
+        // being logged as Nosto errors and loading Shopware's listing a second time.
+        $source = $fallbackRequest === $request ? 'shopware-native' : 'shopware-fallback';
+        ListingDiagnostics::recordSource($request, ListingDiagnostics::LISTING_SOURCE, $source);
+
+        return $this->decorated->load($categoryId, $fallbackRequest, $fallbackContext, $fallbackCriteria);
+    }
+
+    /**
+     * Returns null when Shopware's listing should handle the request.
+     */
+    private function loadFromNosto(
+        string $categoryId,
+        Request $request,
+        SalesChannelContext $context,
+        Criteria $criteria,
+    ): ?ProductListingRouteResponse {
+        $criteria->addFilter(
+            new ProductAvailableFilter(
+                $context->getSalesChannel()->getId(),
+                ProductVisibilityDefinition::VISIBILITY_ALL,
+            ),
+        );
+        $categoryCriteria = NostoCriteriaFactory::createWithIds([$categoryId]);
+        $categoryCriteria->addAssociation('seoUrls');
+        $criteria->addAssociation('options.group');
+
+        $category = $this->categoryRepository->search(
+            $categoryCriteria,
+            $context->getContext(),
+        )->first();
+        if (!$category instanceof CategoryEntity) {
+            // Unknown or inaccessible category: Shopware's listing handles it (e.g. with a 404).
+            return null;
+        }
+
+        $streamId = $this->extendCriteria($context, $criteria, $category);
+
+        // The listing processors (prepare/process) and ProductListingResultEvent are run by Shopware's
+        // ResolveCriteriaProductListingRoute, which wraps this decorator. Running them here as well
+        // would process every listing twice.
+        $result = $this->fetchProductsById($criteria, $context, $request);
+        ListingDiagnostics::recordLoadedProducts($request, $result->count());
+        $productListing = ProductListingResult::createFrom($result);
+
+        if (!$productListing->getElements()
+            && $this->configProvider->isEnabledFallbackMechanism(
+                $context->getSalesChannelId(),
+                $context->getLanguageId(),
+            )
+        ) {
+            return null;
+        }
+
+        $productListing->addCurrentFilter('navigationId', $categoryId);
+        $productListing->setStreamId($streamId);
+        $page = $this->getNostoResultPage($criteria, $request);
+        $productListing->setPage($page);
+
+        // Sent by CategoryImpressionSubscriber once the outer route has dispatched ProductListingResultEvent, so
+        // subscribers that change the products run first.
+        $productListing->addExtension(
+            CategoryImpression::EXTENSION_NAME,
+            CategoryImpression::fromListing($productListing, $category, $page),
+        );
+
+        ListingDiagnostics::recordSource($request, ListingDiagnostics::LISTING_SOURCE, 'nosto');
+
+        return new ProductListingRouteResponse($productListing);
     }
 
     private function isRouteSupported(Request $request): bool
