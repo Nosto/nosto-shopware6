@@ -138,7 +138,10 @@ class CategoryWrittenEvent implements EventSubscriberInterface
         foreach ($event->getCommands() as $command) {
             if ($command->getEntityName() === CategoryTranslationDefinition::ENTITY_NAME) {
                 $categoryId = $this->getPrimaryKeyValue($command, 'category_id');
-                if ($categoryId !== null && $this->hasAnyField($command, ['name'])) {
+                // Inserting or deleting a translation changes the name shown in that language.
+                if ($categoryId !== null
+                    && (!$command instanceof UpdateCommand || $this->hasAnyField($command, ['name']))
+                ) {
                     $categoryIds[$categoryId] = true;
                 }
 
