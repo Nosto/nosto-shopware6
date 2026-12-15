@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Nosto\NostoIntegration\Tests\Unit\Decorator\Core;
 
+use Nosto\NostoIntegration\Decorator\Core\Content\Product\SalesChannel\Search\ProductSearchRoute;
 use Nosto\NostoIntegration\Model\ConfigProvider;
 use Nosto\NostoIntegration\Model\Nosto\Account;
 use Nosto\NostoIntegration\Search\ProductIdentifierResolver;
@@ -132,9 +133,7 @@ final class ProductSearchRouteSingleProcessingTest extends TestCase
             }
         }
         self::assertSame([], $run['errors']);
-        // The paging processor only runs after the Nosto route has returned, so the impression
-        // must get the page from Nosto's pagination.
-        self::assertSame([2], $run['impressionPages']);
+        self::assertSame(1, $run['impressions'], 'the search impression must be sent once');
         self::assertSame(2, $result->getPage());
     }
 
@@ -150,21 +149,21 @@ final class ProductSearchRouteSingleProcessingTest extends TestCase
             'repositoryFails' => false,
             'expectedErrors' => [],
             // The impression is sent before the fallback check, so zero-result searches are tracked
-            'expectedImpressionPages' => [2],
+            'expectedImpressions' => 1,
             'merchandisingOffered' => true,
         ];
         yield 'Error in the Nosto route, fallback to Shopware search' => [
             'nostoHandles' => true,
             'repositoryFails' => true,
             'expectedErrors' => ['An unexpected error occurred: Product repository failed'],
-            'expectedImpressionPages' => [],
+            'expectedImpressions' => 0,
             'merchandisingOffered' => true,
         ];
         yield 'Nosto disabled, Shopware search' => [
             'nostoHandles' => false,
             'repositoryFails' => false,
             'expectedErrors' => [],
-            'expectedImpressionPages' => [],
+            'expectedImpressions' => 0,
             // ProductListingResultSubscriber removes it here, but it is mocked in this test
             'merchandisingOffered' => null,
         ];
@@ -172,7 +171,7 @@ final class ProductSearchRouteSingleProcessingTest extends TestCase
             'nostoHandles' => true,
             'repositoryFails' => false,
             'expectedErrors' => [],
-            'expectedImpressionPages' => [2],
+            'expectedImpressions' => 1,
             'merchandisingOffered' => true,
             'order' => self::MERCHANDISING,
             'expectedSorting' => self::MERCHANDISING,
@@ -181,7 +180,6 @@ final class ProductSearchRouteSingleProcessingTest extends TestCase
 
     /**
      * @param list<string> $expectedErrors
-     * @param list<int> $expectedImpressionPages
      * @param bool|null $merchandisingOffered null when not checked
      */
     #[DataProvider('shopwareSearchScenarios')]
@@ -189,7 +187,7 @@ final class ProductSearchRouteSingleProcessingTest extends TestCase
         bool $nostoHandles,
         bool $repositoryFails,
         array $expectedErrors,
-        array $expectedImpressionPages,
+        int $expectedImpressions,
         ?bool $merchandisingOffered,
         ?string $order = null,
         ?string $expectedSorting = null,
@@ -205,7 +203,7 @@ final class ProductSearchRouteSingleProcessingTest extends TestCase
         );
 
         self::assertSame($expectedErrors, $run['errors']);
-        self::assertSame($expectedImpressionPages, $run['impressionPages']);
+        self::assertSame($expectedImpressions, $run['impressions']);
         $result = $run['response']->getListingResult();
         self::assertSame(2, $result->getPage());
         if ($merchandisingOffered !== null) {
@@ -225,7 +223,7 @@ final class ProductSearchRouteSingleProcessingTest extends TestCase
      *
      * @param list<string> $nostoProductIds
      *
-     * @return array{response: ProductSearchRouteResponse, errors: list<string>, impressionPages: list<int>}
+     * @return array{response: ProductSearchRouteResponse, errors: list<string>, impressions: int}
      */
     private function runSearch(
         bool $nostoHandles,
@@ -309,7 +307,7 @@ final class ProductSearchRouteSingleProcessingTest extends TestCase
         return [
             'response' => $response,
             'errors' => $logger->errors,
-            'impressionPages' => $nostoRoute->impressionPages,
+            'impressions' => $logger->skippedImpressions,
         ];
     }
 
@@ -320,7 +318,7 @@ final class ProductSearchRouteSingleProcessingTest extends TestCase
         string $defaultSorting,
         string $listingDefaultSorting,
         ?int $nostoSortingPriority,
-    ): ImpressionSpyProductSearchRoute {
+    ): ProductSearchRoute {
         $productRepository = $this->createMock(SalesChannelRepository::class);
         $productRepository->method('search')->willReturnCallback(
             function (Criteria $criteria, SalesChannelContext $context) use ($repositoryFails) {
@@ -346,7 +344,7 @@ final class ProductSearchRouteSingleProcessingTest extends TestCase
 
         $configProvider = $this->createMock(ConfigProvider::class);
         $configProvider->method('isEnabledFallbackMechanism')->willReturn(true);
-        // No app token: the search impression is skipped, so no Nosto API call is made.
+        // No app token: the search impression is skipped and logged, so no Nosto API call is made.
         $configProvider->method('getAppToken')->willReturn('');
 
         $sortingHandlerService = $this->createMock(SortingHandlerService::class);
@@ -359,7 +357,7 @@ final class ProductSearchRouteSingleProcessingTest extends TestCase
         );
         $sortingHandlerService->method('getNostoSortingPriority')->willReturn($nostoSortingPriority);
 
-        return new ImpressionSpyProductSearchRoute(
+        return new ProductSearchRoute(
             $coreRoute,
             $this->createMock(ProductSearchBuilderInterface::class),
             $productRepository,
@@ -425,11 +423,17 @@ final class ProductSearchRouteSingleProcessingTest extends TestCase
              */
             public array $errors = [];
 
+            /**
+             * Impressions skipped for the missing app token, i.e. how often an impression was sent.
+             */
+            public int $skippedImpressions = 0;
+
             public function log($level, \Stringable|string $message, array $context = []): void
             {
                 $message = (string) $message;
-                // The skipped impression (no app token) is expected and logged on purpose.
-                if (!str_contains($message, 'No app token found')) {
+                if (str_contains($message, 'No app token found')) {
+                    ++$this->skippedImpressions;
+                } else {
                     $this->errors[] = $message;
                 }
             }
