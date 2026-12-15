@@ -6,10 +6,12 @@ namespace Nosto\NostoIntegration\Tests\Unit\Search\Api;
 
 use Monolog\Logger;
 use Nosto\NostoIntegration\Model\ConfigProvider;
+use Nosto\NostoIntegration\Model\Nosto\Entity\Helper\ProductHelper;
 use Nosto\NostoIntegration\Search\Api\PaginationService;
 use Nosto\NostoIntegration\Search\Api\SearchService;
 use Nosto\NostoIntegration\Search\Request\Handler\SearchRequestHandler;
 use Nosto\NostoIntegration\Search\Request\Handler\SortingHandlerService;
+use Nosto\NostoIntegration\Search\Response\GraphQL\Filter\RatingFilter;
 use Nosto\NostoIntegration\Service\FilterPayloadService;
 use Nosto\Result\Graphql\Search\SearchResult;
 use PHPUnit\Framework\TestCase;
@@ -96,7 +98,7 @@ final class SearchServiceTest extends TestCase
             $payload = base64_encode(gzcompress($payload, 9));
         }
         $filterPayloadService = $this->createMock(FilterPayloadService::class);
-        $filterPayloadService->method('resolveCookiePayload')->willReturn($payload);
+        $filterPayloadService->method('resolveInitialFilterPayload')->willReturn($payload);
         $service = $this->service($handler, $filterPayloadService);
         $criteria = new Criteria();
 
@@ -110,6 +112,55 @@ final class SearchServiceTest extends TestCase
         self::assertTrue($criteria->hasExtension('nostoAvailableFilters'));
         self::assertTrue($criteria->hasExtension('nostoFilters'));
         self::assertTrue($criteria->hasExtension('nostoFilterMapping'));
+    }
+
+    public function testSelectedFilterKeepsStoredFullFacetsSeparateFromAvailableFacets(): void
+    {
+        $handler = new class() extends SearchRequestHandler {
+            public function __construct()
+            {
+            }
+
+            public function sendRequest(
+                Request $request,
+                Criteria $criteria,
+                SalesChannelContext $context,
+                ?int $limit = null,
+            ): SearchResult {
+                return new SearchResult(json_decode('{"products":{"facets":[{"id":"price","name":"Price","field":"price","type":"stats","min":0,"max":100}]}}'));
+            }
+        };
+        $payload = $this->payload('{"data":{"search":{"products":{"facets":[{"id":"brand","name":"Brand","field":"brand","type":"terms","data":[]}]}}}}');
+        $filterPayloadService = $this->createMock(FilterPayloadService::class);
+        $filterPayloadService->method('resolveInitialFilterPayload')->willReturn($payload);
+        $criteria = new Criteria();
+
+        $this->service($handler, $filterPayloadService)->doFilter(
+            Request::create('/search?search=shoes&brand=nike'),
+            $criteria,
+            $this->createMock(SalesChannelContext::class),
+        );
+
+        $allFilters = $criteria->getExtension('nostoFilters');
+        $availableFilters = $criteria->getExtension('nostoAvailableFilters');
+        self::assertNotNull($allFilters->getFilter('brand'));
+        self::assertNotNull($availableFilters->getFilter('price'));
+    }
+
+    public function testStoredRatingFacetUsesTheLiveRatingFilterParser(): void
+    {
+        $filters = ProductHelper::convertJsonToFilter($this->payload(
+            '{"data":{"search":{"products":{"facets":[{"id":"rating","name":"Rating","field":"ratingValue","type":"stats","min":0,"max":4.2}]}}}}',
+        ));
+
+        $filter = $filters->getFilter('rating');
+        self::assertInstanceOf(RatingFilter::class, $filter);
+        self::assertSame(5.0, $filter->getMaxPoints());
+    }
+
+    private function payload(string $payload): string
+    {
+        return function_exists('gzcompress') ? base64_encode(gzcompress($payload, 9)) : $payload;
     }
 
     private function service(

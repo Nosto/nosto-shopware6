@@ -14,14 +14,12 @@ use Nosto\NostoIntegration\Model\Nosto\Entity\Product\Event\ProductReloadCriteri
 use Nosto\NostoIntegration\Model\Nosto\Entity\Product\PartialProduct;
 use Nosto\NostoIntegration\Model\Nosto\Entity\Product\PartialProductConverter;
 use Nosto\NostoIntegration\Model\Nosto\Entity\Product\ProductFieldSets;
-use Nosto\NostoIntegration\Search\Response\GraphQL\Filter\LabelTextFilter;
-use Nosto\NostoIntegration\Search\Response\GraphQL\Filter\RangeSliderFilter;
-use Nosto\NostoIntegration\Search\Response\GraphQL\Filter\Values\FilterValue;
-use Nosto\NostoIntegration\Search\Response\GraphQL\Filter\Values\FilterVisual;
+use Nosto\NostoIntegration\Search\Response\GraphQL\GraphQLResponseParser;
 use Nosto\NostoIntegration\Struct\FiltersExtension;
 use Nosto\NostoIntegration\Struct\IdToFieldMapping;
 use Nosto\NostoIntegration\Utils\NostoCriteriaFactory;
 use Psr\Log\LoggerInterface;
+use Nosto\Result\Graphql\Search\SearchResult;
 use Shopware\Core\Checkout\Cart\Price\Struct\CalculatedPrice;
 use Shopware\Core\Content\Product\ProductEntity;
 use Shopware\Core\Content\Product\SalesChannel\SalesChannelProductEntity;
@@ -95,55 +93,24 @@ class ProductHelper implements ResetInterface
 
     public static function convertJsonToFilter(string $filters): FiltersExtension
     {
-        $filtersExtension = new FiltersExtension();
-
         $jsonString = $filters;
         if (function_exists('gzuncompress')) {
-            $compressed = base64_decode($filters);
-            $jsonString = gzuncompress($compressed);
-        }
-
-        $parsed = json_decode($jsonString, true);
-
-        $facets = $parsed['data']['search']['products']['facets'] ?? [];
-
-        foreach ($facets as $facet) {
-            $id = $facet['id'];
-            $name = $facet['name'];
-            $field = $facet['field'];
-            $type = $facet['type'];
-
-            if ($type === 'stats') {
-                $min = $facet['min'] ?? 0;
-                $max = $facet['max'] ?? 0;
-
-                $filter = new RangeSliderFilter($id, $name, $field, $min, $max);
-            } elseif ($type === 'terms') {
-                $filter = new LabelTextFilter($id, $name, $field);
-
-                foreach ($facet['data'] as $item) {
-                    $value = $item['value'];
-                    $visual = isset($item['visual']) && is_array($item['visual']) ? $item['visual'] : null;
-                    $filterValue = new FilterValue(
-                        $value,
-                        $value,
-                        isset($item['count']) ? (int) $item['count'] : null,
-                        $item['selected'] ?? null,
-                        $visual ? new FilterVisual(
-                            $visual['type'] ?? null,
-                            $visual['value'] ?? null,
-                        ) : null,
-                    );
-                    $filter->addValue($filterValue);
+            $compressed = base64_decode($filters, true);
+            if ($compressed !== false) {
+                $uncompressed = gzuncompress($compressed);
+                if ($uncompressed !== false) {
+                    $jsonString = $uncompressed;
                 }
-            } else {
-                continue;
             }
-
-            $filtersExtension->addFilter($filter);
         }
 
-        return $filtersExtension;
+        $response = json_decode($jsonString, false, 512, JSON_THROW_ON_ERROR);
+        $search = $response->data->search ?? null;
+        if (!$search instanceof \stdClass) {
+            throw new \UnexpectedValueException('Stored filter payload does not contain a search response.');
+        }
+
+        return (new GraphQLResponseParser(new SearchResult($search)))->getFiltersExtension();
     }
 
     public function getReviewsCount(
