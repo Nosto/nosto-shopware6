@@ -24,14 +24,10 @@ use Throwable;
 class CategoryWrittenEvent implements EventSubscriberInterface
 {
     /**
-     * Category fields that decide which dynamic product group the category shows.
+     * Category fields that decide which dynamic product group the category shows (group and assignment
+     * type) or how the category appears on its products (path and visibility).
      */
-    private const STREAM_FIELDS = ['product_stream_id', 'product_assignment_type'];
-
-    /**
-     * Category fields that change how the category appears on its products (path or visibility).
-     */
-    private const LABEL_FIELDS = ['parent_id', 'active'];
+    private const FIELDS = ['product_stream_id', 'product_assignment_type', 'parent_id', 'active'];
 
     public function __construct(
         private readonly EventsWriter $eventsWriter,
@@ -61,33 +57,29 @@ class CategoryWrittenEvent implements EventSubscriberInterface
      * - group unchanged: nothing, unless the category's name, parent or active flag changed;
      * - group switched, added or removed: the previous and the current group.
      *
+     * Values are compared before and after the write, so resubmitted unchanged values queue nothing.
      * Errors are logged and never fail the merchant's category save.
      */
     public function beforeCategoryWrite(EntityWriteEvent $event): void
     {
         try {
-            $changes = $this->getRelevantChanges($event);
-            if ($changes === []) {
+            $categoryIds = $this->getCandidateCategoryIds($event);
+            if ($categoryIds === []) {
                 return;
             }
 
             $context = $event->getContext();
-            $categoryIds = array_keys($changes);
-            $previousStreamIds = $this->loadStreamIds($categoryIds, $context);
+            $previous = $this->loadSnapshots($categoryIds, $context);
         } catch (Throwable $e) {
             $this->logException($e);
 
             return;
         }
 
-        $event->addSuccess(function () use ($changes, $categoryIds, $context, $previousStreamIds): void {
+        $event->addSuccess(function () use ($categoryIds, $context, $previous): void {
             try {
                 $this->writeEvents(
-                    $this->getChangedStreamIds(
-                        $changes,
-                        $previousStreamIds,
-                        $this->loadStreamIds($categoryIds, $context),
-                    ),
+                    $this->getChangedStreamIds($categoryIds, $previous, $this->loadSnapshots($categoryIds, $context)),
                     EventsWriter::DYNAMIC_CATEGORY_PRODUCT_STREAM_ENTITY_NAME,
                     $context,
                 );
@@ -98,22 +90,23 @@ class CategoryWrittenEvent implements EventSubscriberInterface
     }
 
     /**
-     * @param array<string, bool> $changes category id => whether name, parent or active flag changed
-     * @param array<string, string> $previousStreamIds
-     * @param array<string, string> $currentStreamIds
+     * @param list<string> $categoryIds
+     * @param array<string, array{streamId: string|null, label: string}> $previous
+     * @param array<string, array{streamId: string|null, label: string}> $current
      * @return list<string>
      */
-    private function getChangedStreamIds(array $changes, array $previousStreamIds, array $currentStreamIds): array
+    private function getChangedStreamIds(array $categoryIds, array $previous, array $current): array
     {
         $streamIds = [];
-        foreach ($changes as $categoryId => $labelChanged) {
-            $previous = $previousStreamIds[$categoryId] ?? null;
-            $current = $currentStreamIds[$categoryId] ?? null;
-            if ($previous === $current && !$labelChanged) {
+        foreach ($categoryIds as $categoryId) {
+            $previousStreamId = $previous[$categoryId]['streamId'] ?? null;
+            $currentStreamId = $current[$categoryId]['streamId'] ?? null;
+            $labelChanged = ($previous[$categoryId]['label'] ?? null) !== ($current[$categoryId]['label'] ?? null);
+            if ($previousStreamId === $currentStreamId && !$labelChanged) {
                 continue;
             }
 
-            foreach ([$previous, $current] as $streamId) {
+            foreach ([$previousStreamId, $currentStreamId] as $streamId) {
                 if ($streamId !== null) {
                     $streamIds[$streamId] = true;
                 }
@@ -134,17 +127,21 @@ class CategoryWrittenEvent implements EventSubscriberInterface
     }
 
     /**
+     * Categories whose write submits a field that can change their dynamic products.
      * Uses only write command methods that every supported Shopware version has.
      *
-     * @return array<string, bool> category id => whether name, parent or active flag changed
+     * @return list<string>
      */
-    private function getRelevantChanges(EntityWriteEvent $event): array
+    private function getCandidateCategoryIds(EntityWriteEvent $event): array
     {
-        $changes = [];
-        $translationCommands = [];
+        $categoryIds = [];
         foreach ($event->getCommands() as $command) {
             if ($command->getEntityName() === CategoryTranslationDefinition::ENTITY_NAME) {
-                $translationCommands[] = $command;
+                $categoryId = $this->getPrimaryKeyValue($command, 'category_id');
+                if ($categoryId !== null && $this->hasAnyField($command, ['name'])) {
+                    $categoryIds[$categoryId] = true;
+                }
+
                 continue;
             }
 
@@ -153,31 +150,15 @@ class CategoryWrittenEvent implements EventSubscriberInterface
             }
 
             $categoryId = $this->getPrimaryKeyValue($command, 'id');
-            if ($categoryId === null) {
-                continue;
-            }
-
             // Inserts and deletes always change the category's products.
-            if (!$command instanceof UpdateCommand) {
-                $changes[$categoryId] = true;
-                continue;
-            }
-
-            if ($this->hasAnyField($command, self::LABEL_FIELDS)) {
-                $changes[$categoryId] = true;
-            } elseif ($this->hasAnyField($command, self::STREAM_FIELDS)) {
-                $changes[$categoryId] ??= false;
+            if ($categoryId !== null
+                && (!$command instanceof UpdateCommand || $this->hasAnyField($command, self::FIELDS))
+            ) {
+                $categoryIds[$categoryId] = true;
             }
         }
 
-        foreach ($translationCommands as $command) {
-            $categoryId = $this->getPrimaryKeyValue($command, 'category_id');
-            if ($categoryId !== null && $this->hasAnyField($command, ['name'])) {
-                $changes[$categoryId] = true;
-            }
-        }
-
-        return $changes;
+        return array_keys($categoryIds);
     }
 
     /**
@@ -197,23 +178,31 @@ class CategoryWrittenEvent implements EventSubscriberInterface
 
     /**
      * @param list<string> $categoryIds
-     * @return array<string, string> category id => dynamic product group id, for dynamic categories only
+     * @return array<string, array{streamId: string|null, label: string}> category id => dynamic product
+     *     group id (null for non-dynamic categories) and the name, parent and active flag it is sent with
      */
-    private function loadStreamIds(array $categoryIds, Context $context): array
+    private function loadSnapshots(array $categoryIds, Context $context): array
     {
-        $categories = $this->categoryRepository->search(new Criteria($categoryIds), $context);
-        $streamIds = [];
+        $criteria = new Criteria($categoryIds);
+        $criteria->addAssociation('translations');
+        $snapshots = [];
         /** @var CategoryEntity $category */
-        foreach ($categories as $category) {
-            $streamId = $category->getProductStreamId();
-            if ($streamId !== null
-                && $category->getProductAssignmentType() === CategoryDefinition::PRODUCT_ASSIGNMENT_TYPE_PRODUCT_STREAM
-            ) {
-                $streamIds[$category->getId()] = $streamId;
+        foreach ($this->categoryRepository->search($criteria, $context) as $category) {
+            $names = [];
+            foreach ($category->getTranslations() ?? [] as $translation) {
+                $names[$translation->getLanguageId()] = $translation->getName();
             }
+            ksort($names);
+
+            $isDynamic = $category->getProductAssignmentType()
+                === CategoryDefinition::PRODUCT_ASSIGNMENT_TYPE_PRODUCT_STREAM;
+            $snapshots[$category->getId()] = [
+                'streamId' => $isDynamic ? $category->getProductStreamId() : null,
+                'label' => (string) json_encode([$category->getParentId(), $category->getActive(), $names]),
+            ];
         }
 
-        return $streamIds;
+        return $snapshots;
     }
 
     private function writeEvents(array $ids, string $entityName, Context $context): void
