@@ -28,5 +28,13 @@
         >
             <tag name="kernel.event_subscriber" />
         </service>
+        <service
+            id="Nosto\NostoIntegration\Subscriber\CategoryImpressionSubscriber"
+            class="Nosto\NostoIntegration\Subscriber\CategoryImpressionSubscriber"
+            autowire="true"
+        >
+            <tag name="kernel.event_subscriber" />
+            <tag name="kernel.reset" method="reset" />
+        </service>
     </services>
 </container>

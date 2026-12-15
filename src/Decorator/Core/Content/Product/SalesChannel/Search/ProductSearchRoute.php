@@ -147,7 +147,8 @@ class ProductSearchRoute extends AbstractProductSearchRoute
                 $originalContext ?? $context,
                 $originalCriteria ?? $criteria,
             );
-        } catch (Exception $e) {
+        } catch (\Throwable $e) {
+            // \Throwable, so PHP errors (e.g. a TypeError) also fall back to the Shopware search instead of a 500.
             $this->logger->error('An unexpected error occurred: ' . $e->getMessage());
             return $this->decorated->load(
                 $originalRequest,
@@ -157,7 +158,7 @@ class ProductSearchRoute extends AbstractProductSearchRoute
         }
     }
 
-    protected function sendImpressionAnalytics(
+    private function sendImpressionAnalytics(
         SalesChannelContext $context,
         ProductListingResult $productListing,
         Request $request,

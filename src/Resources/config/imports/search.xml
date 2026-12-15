@@ -39,6 +39,8 @@
             <argument type="service" key="$salesChannelProductRepository" id="sales_channel.product.repository" />
         </service>
 
+        <service id="Nosto\NostoIntegration\Search\Analytics\CategoryImpressionSender" autowire="true" />
+
         <service id="Nosto\NostoIntegration\Search\ProductIdentifierResolver" autowire="true">
             <argument type="service" key="$salesChannelProductRepository" id="sales_channel.product.repository" />
         </service>
