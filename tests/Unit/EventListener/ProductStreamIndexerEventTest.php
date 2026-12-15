@@ -6,6 +6,7 @@ namespace Nosto\NostoIntegration\Tests\Unit\EventListener;
 
 use Nosto\NostoIntegration\Async\EventsWriter;
 use Nosto\NostoIntegration\EventListener\ProductStreamIndexerEvent;
+use Nosto\NostoIntegration\Service\ProductStreamSnapshotStore;
 use PHPUnit\Framework\TestCase;
 use Shopware\Core\Content\ProductStream\Event\ProductStreamIndexerEvent as ShopwareProductStreamIndexerEvent;
 use Shopware\Core\Framework\Context;
@@ -26,11 +27,30 @@ final class ProductStreamIndexerEventTest extends TestCase
             },
         );
 
-        (new ProductStreamIndexerEvent($eventsWriter))->onProductStreamIndexed($event);
+        (new ProductStreamIndexerEvent($eventsWriter, $this->createMock(
+            ProductStreamSnapshotStore::class,
+        )))->onProductStreamIndexed(
+            $event,
+        );
 
         self::assertSame([
             [EventsWriter::DYNAMIC_CATEGORY_PRODUCT_STREAM_ENTITY_NAME, $productStreamIds[0], $context],
             [EventsWriter::DYNAMIC_CATEGORY_PRODUCT_STREAM_ENTITY_NAME, $productStreamIds[1], $context],
         ], $calls);
+    }
+
+    public function testSnapshotsExistingStreamMembershipBeforeItIsReindexed(): void
+    {
+        $context = Context::createDefaultContext();
+        $productStreamId = Uuid::randomHex();
+        $snapshotStore = $this->createMock(ProductStreamSnapshotStore::class);
+        $snapshotStore->expects(self::once())->method('snapshot')->with([$productStreamId]);
+
+        $listener = new ProductStreamIndexerEvent($this->createMock(EventsWriter::class), $snapshotStore);
+        $event = $this->createMock(\Shopware\Core\Framework\DataAbstractionLayer\Event\EntityWriteEvent::class);
+        $event->method('getIds')->willReturn([$productStreamId]);
+        $event->method('getContext')->willReturn($context);
+
+        $listener->beforeProductStreamWrite($event);
     }
 }

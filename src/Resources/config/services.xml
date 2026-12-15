@@ -267,6 +267,12 @@
         <service id="Nosto\NostoIntegration\Service\NostoSchedulerJobCountsProvider">
             <argument type="service" id="Doctrine\DBAL\Connection"/>
         </service>
+        <service id="Nosto\NostoIntegration\Service\JobGenerationStateUpdater">
+            <argument type="service" id="Doctrine\DBAL\Connection"/>
+        </service>
+        <service id="Nosto\NostoIntegration\Service\ProductStreamSnapshotStore">
+            <argument type="service" id="Doctrine\DBAL\Connection"/>
+        </service>
         <!-- /Services -->
 
         <!-- Decorators -->

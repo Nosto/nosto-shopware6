@@ -13,6 +13,8 @@ class AffectedCategoryProductsSyncMessage extends AbstractMessage implements Par
 {
     public const SOURCE_PRODUCT_STREAM = 'product_stream';
 
+    public const SOURCE_PRODUCT_STREAM_SNAPSHOT = 'product_stream_snapshot';
+
     public const SOURCE_CATEGORY_ASSIGNMENT = 'category_assignment';
 
     protected static string $defaultName = 'Affected Category Products Sync Operation';
@@ -23,6 +25,7 @@ class AffectedCategoryProductsSyncMessage extends AbstractMessage implements Par
         private readonly string $sourceType,
         private readonly string $sourceId,
         private readonly ?int $lastAutoIncrement = null,
+        private readonly ?string $lastProductId = null,
         ?Context $context = null,
         ?string $name = null,
     ) {
@@ -52,5 +55,10 @@ class AffectedCategoryProductsSyncMessage extends AbstractMessage implements Par
     public function getLastAutoIncrement(): ?int
     {
         return $this->lastAutoIncrement;
+    }
+
+    public function getLastProductId(): ?string
+    {
+        return $this->lastProductId;
     }
 }

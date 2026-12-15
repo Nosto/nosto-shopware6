@@ -16,6 +16,7 @@ use Nosto\NostoIntegration\Model\Nosto\Account;
 use Nosto\NostoIntegration\Model\Nosto\Account\Provider as AccountProvider;
 use Nosto\NostoIntegration\Model\Nosto\Entity\Helper\ProductHelper;
 use Nosto\NostoIntegration\Model\Operation\EntityChangelogSyncHandler;
+use Nosto\NostoIntegration\Service\JobGenerationStateUpdater;
 use Nosto\Scheduler\Model\Job\JobHelper;
 use Nosto\Scheduler\Model\Job\JobResult;
 use Nosto\Scheduler\Model\JobScheduler;
@@ -122,20 +123,30 @@ final class EntityChangelogSyncHandlerTest extends TestCase
 
         $result = $handler->execute($message);
 
-        self::assertCount(2, $scheduled);
+        self::assertCount(4, $scheduled);
         self::assertInstanceOf(AffectedCategoryProductsSyncMessage::class, $scheduled[0]);
         self::assertInstanceOf(AffectedCategoryProductsSyncMessage::class, $scheduled[1]);
         self::assertSame($message->getJobId(), $scheduled[0]->getParentJobId());
         self::assertSame($message->getJobId(), $scheduled[1]->getParentJobId());
         self::assertSame(AffectedCategoryProductsSyncMessage::SOURCE_PRODUCT_STREAM, $scheduled[0]->getSourceType());
-        self::assertSame(AffectedCategoryProductsSyncMessage::SOURCE_PRODUCT_STREAM, $scheduled[1]->getSourceType());
+        self::assertSame(
+            AffectedCategoryProductsSyncMessage::SOURCE_PRODUCT_STREAM_SNAPSHOT,
+            $scheduled[1]->getSourceType(),
+        );
         self::assertSame($firstProductStreamId, $scheduled[0]->getSourceId());
-        self::assertSame($secondProductStreamId, $scheduled[1]->getSourceId());
+        self::assertSame($firstProductStreamId, $scheduled[1]->getSourceId());
+        self::assertSame(AffectedCategoryProductsSyncMessage::SOURCE_PRODUCT_STREAM, $scheduled[2]->getSourceType());
+        self::assertSame(
+            AffectedCategoryProductsSyncMessage::SOURCE_PRODUCT_STREAM_SNAPSHOT,
+            $scheduled[3]->getSourceType(),
+        );
+        self::assertSame($secondProductStreamId, $scheduled[2]->getSourceId());
+        self::assertSame($secondProductStreamId, $scheduled[3]->getSourceId());
         self::assertSame(
             'Product discovery jobs for 2 dynamic product groups have been scheduled.',
             $result->getMessages()[0]->getMessage(),
         );
-        self::assertSame(2, $jobHelperRecorder->marks[1][1]);
+        self::assertSame([$message->getJobId(), 0, false], $jobHelperRecorder->marks[0]);
     }
 
     public function testExecuteSchedulesDynamicCategoryProductDiscoveryWithoutAccounts(): void
@@ -169,13 +180,14 @@ final class EntityChangelogSyncHandlerTest extends TestCase
 
         $result = $handler->execute($message);
 
-        self::assertCount(1, $scheduled);
+        self::assertCount(2, $scheduled);
         self::assertInstanceOf(AffectedCategoryProductsSyncMessage::class, $scheduled[0]);
+        self::assertInstanceOf(AffectedCategoryProductsSyncMessage::class, $scheduled[1]);
         self::assertSame(
             'Product discovery jobs for 1 dynamic product groups have been scheduled.',
             $result->getMessages()[0]->getMessage(),
         );
-        self::assertSame(1, $jobHelperRecorder->marks[1][1]);
+        self::assertSame([$message->getJobId(), 0, false], $jobHelperRecorder->marks[0]);
     }
 
     /**
@@ -429,6 +441,7 @@ final class EntityChangelogSyncHandlerTest extends TestCase
             $accountProvider,
             $productHelper ?? $this->createMock(ProductHelper::class),
             $logger ?? $this->createMock(LoggerInterface::class),
+            $this->createMock(JobGenerationStateUpdater::class),
         );
     }
 

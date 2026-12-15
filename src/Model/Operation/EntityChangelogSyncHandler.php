@@ -16,6 +16,7 @@ use Nosto\NostoIntegration\Entity\Changelog\ChangelogEntity;
 use Nosto\NostoIntegration\Model\ConfigProvider;
 use Nosto\NostoIntegration\Model\Nosto\Account\Provider as AccountProvider;
 use Nosto\NostoIntegration\Model\Nosto\Entity\Helper\ProductHelper;
+use Nosto\NostoIntegration\Service\JobGenerationStateUpdater;
 use Nosto\NostoIntegration\Utils\NostoCriteriaFactory;
 use Nosto\Scheduler\Model\Job\{
     GeneratingHandlerInterface,
@@ -55,6 +56,7 @@ class EntityChangelogSyncHandler implements JobHandlerInterface, GeneratingHandl
         private readonly AccountProvider $accountProvider,
         private readonly ProductHelper $productHelper,
         private readonly LoggerInterface $logger,
+        private readonly JobGenerationStateUpdater $jobGenerationStateUpdater,
     ) {
     }
 
@@ -97,7 +99,7 @@ class EntityChangelogSyncHandler implements JobHandlerInterface, GeneratingHandl
             );
         }
 
-        $this->jobHelper->markChildGenerationState($message->getJobId(), $scheduledChildCount, true);
+        $this->jobGenerationStateUpdater->completeGeneration($message->getJobId(), $scheduledChildCount);
 
         if ($shouldLogExtra && $syncStartedAt !== null) {
             $this->logDuration(
@@ -472,6 +474,18 @@ class EntityChangelogSyncHandler implements JobHandlerInterface, GeneratingHandl
                         AffectedCategoryProductsSyncMessage::SOURCE_PRODUCT_STREAM,
                         $productStreamId,
                         null,
+                        null,
+                        $context,
+                    ));
+                    ++$batchJobCount;
+                    ++$scheduledJobCount;
+                    $this->jobScheduler->schedule(new AffectedCategoryProductsSyncMessage(
+                        Uuid::randomHex(),
+                        $parentJobId,
+                        AffectedCategoryProductsSyncMessage::SOURCE_PRODUCT_STREAM_SNAPSHOT,
+                        $productStreamId,
+                        null,
+                        null,
                         $context,
                     ));
                     ++$batchJobCount;
@@ -534,6 +548,7 @@ class EntityChangelogSyncHandler implements JobHandlerInterface, GeneratingHandl
                         $parentJobId,
                         AffectedCategoryProductsSyncMessage::SOURCE_CATEGORY_ASSIGNMENT,
                         $categoryId,
+                        null,
                         null,
                         $context,
                     ));

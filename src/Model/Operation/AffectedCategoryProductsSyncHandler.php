@@ -9,8 +9,10 @@ use Nosto\NostoIntegration\Async\ProductSyncMessage;
 use Nosto\NostoIntegration\Model\ConfigProvider;
 use Nosto\NostoIntegration\Model\Nosto\Account\Provider as AccountProvider;
 use Nosto\NostoIntegration\Model\Nosto\Entity\Helper\ProductHelper;
+use Nosto\NostoIntegration\Service\JobGenerationStateUpdater;
+use Nosto\NostoIntegration\Service\ProductStreamSnapshotStore;
 use Nosto\NostoIntegration\Utils\NostoCriteriaFactory;
-use Nosto\Scheduler\Model\Job\{GeneratingHandlerInterface, JobHandlerInterface, JobHelper, JobResult, Message\InfoMessage};
+use Nosto\Scheduler\Model\Job\{JobHandlerInterface, JobResult, Message\InfoMessage};
 use Nosto\Scheduler\Model\JobScheduler;
 use Shopware\Core\Framework\DataAbstractionLayer\EntityRepository;
 use Shopware\Core\Framework\DataAbstractionLayer\Search\Criteria;
@@ -18,7 +20,7 @@ use Shopware\Core\Framework\DataAbstractionLayer\Search\Filter\{EqualsFilter, Ra
 use Shopware\Core\Framework\DataAbstractionLayer\Search\Sorting\FieldSorting;
 use Shopware\Core\Framework\Uuid\Uuid;
 
-class AffectedCategoryProductsSyncHandler implements JobHandlerInterface, GeneratingHandlerInterface
+class AffectedCategoryProductsSyncHandler implements JobHandlerInterface
 {
     public const HANDLER_CODE = 'nosto-integration-affected-category-products-sync';
 
@@ -27,7 +29,8 @@ class AffectedCategoryProductsSyncHandler implements JobHandlerInterface, Genera
     public function __construct(
         private readonly EntityRepository $productRepository,
         private readonly JobScheduler $jobScheduler,
-        private readonly JobHelper $jobHelper,
+        private readonly JobGenerationStateUpdater $jobGenerationStateUpdater,
+        private readonly ProductStreamSnapshotStore $productStreamSnapshotStore,
         private readonly ConfigProvider $configProvider,
         private readonly AccountProvider $accountProvider,
         private readonly ProductHelper $productHelper,
@@ -41,20 +44,16 @@ class AffectedCategoryProductsSyncHandler implements JobHandlerInterface, Genera
     {
         $result = new JobResult();
         $context = $message->getContext();
-        $this->jobHelper->markChildGenerationState($message->getJobId(), 0, false);
-
         $accounts = $this->accountProvider->all($context);
         if ($accounts === []) {
-            $this->jobHelper->markChildGenerationState($message->getJobId(), 0, true);
+            $this->deleteSnapshot($message);
 
             return $result;
         }
 
         $batchSize = $this->configProvider->getBatchSize();
         $batchSize = $batchSize < 1 ? self::DEFAULT_BATCH_SIZE : $batchSize;
-        $criteria = $this->createCriteria($message, $batchSize);
-        $productSearchResult = $this->productRepository->searchIds($criteria, $context);
-        $productIds = $productSearchResult->getIds();
+        [$productIds, $lastAutoIncrement] = $this->findProductIds($message, $batchSize, $context);
         $childCount = 0;
 
         if ($productIds !== []) {
@@ -66,7 +65,7 @@ class AffectedCategoryProductsSyncHandler implements JobHandlerInterface, Genera
 
                 $this->jobScheduler->schedule(new ProductSyncMessage(
                     Uuid::randomHex(),
-                    $message->getJobId(),
+                    $message->getParentJobId(),
                     $productNumberMapping,
                     $context,
                     null,
@@ -84,25 +83,33 @@ class AffectedCategoryProductsSyncHandler implements JobHandlerInterface, Genera
         }
 
         if (count($productIds) === $batchSize) {
-            $lastProductId = end($productIds);
-            $lastAutoIncrement = is_string($lastProductId)
-                ? $productSearchResult->getDataFieldOfId($lastProductId, 'autoIncrement')
-                : null;
+            $lastProductId = false;
+            if ($message->getSourceType() === AffectedCategoryProductsSyncMessage::SOURCE_PRODUCT_STREAM_SNAPSHOT) {
+                $lastProductId = end($productIds);
+                $lastAutoIncrement = null;
+            }
 
-            if (is_int($lastAutoIncrement) || ctype_digit((string) $lastAutoIncrement)) {
+            if ($lastAutoIncrement !== null || $lastProductId !== false) {
                 $this->jobScheduler->schedule(new AffectedCategoryProductsSyncMessage(
                     Uuid::randomHex(),
-                    $message->getJobId(),
+                    $message->getParentJobId(),
                     $message->getSourceType(),
                     $message->getSourceId(),
-                    (int) $lastAutoIncrement,
+                    is_int($lastAutoIncrement) || ctype_digit((string) $lastAutoIncrement)
+                        ? (int) $lastAutoIncrement
+                        : null,
+                    is_string($lastProductId) ? $lastProductId : null,
                     $context,
                 ));
                 ++$childCount;
             }
         }
 
-        $this->jobHelper->markChildGenerationState($message->getJobId(), $childCount, true);
+        $this->jobGenerationStateUpdater->addExpectedChildCount($message->getParentJobId(), $childCount);
+        if ($message->getSourceType() === AffectedCategoryProductsSyncMessage::SOURCE_PRODUCT_STREAM_SNAPSHOT
+            && count($productIds) < $batchSize) {
+            $this->deleteSnapshot($message);
+        }
 
         return $result;
     }
@@ -127,5 +134,45 @@ class AffectedCategoryProductsSyncHandler implements JobHandlerInterface, Genera
         }
 
         return $criteria;
+    }
+
+    /**
+     * @return array{list<string>, int|null}
+     */
+    private function findProductIds(
+        AffectedCategoryProductsSyncMessage $message,
+        int $batchSize,
+        Context $context,
+    ): array {
+        if ($message->getSourceType() === AffectedCategoryProductsSyncMessage::SOURCE_PRODUCT_STREAM_SNAPSHOT) {
+            return [$this->productStreamSnapshotStore->findFormerProductIds(
+                $message->getSourceId(),
+                $message->getLastProductId(),
+                $batchSize,
+            ), null];
+        }
+
+        $productSearchResult = $this->productRepository->searchIds(
+            $this->createCriteria($message, $batchSize),
+            $context,
+        );
+        $productIds = $productSearchResult->getIds();
+        $lastProductId = end($productIds);
+        $lastAutoIncrement = is_string($lastProductId)
+            ? $productSearchResult->getDataFieldOfId($lastProductId, 'autoIncrement')
+            : null;
+
+        return [$productIds, is_int($lastAutoIncrement) || ctype_digit((string) $lastAutoIncrement)
+            ? (int) $lastAutoIncrement
+            : null];
+    }
+
+    private function deleteSnapshot(AffectedCategoryProductsSyncMessage $message): void
+    {
+        if ($message->getSourceType() !== AffectedCategoryProductsSyncMessage::SOURCE_PRODUCT_STREAM_SNAPSHOT) {
+            return;
+        }
+
+        $this->productStreamSnapshotStore->delete($message->getSourceId());
     }
 }

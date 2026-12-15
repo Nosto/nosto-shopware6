@@ -11,7 +11,8 @@ use Nosto\NostoIntegration\Model\Nosto\Account;
 use Nosto\NostoIntegration\Model\Nosto\Account\Provider as AccountProvider;
 use Nosto\NostoIntegration\Model\Nosto\Entity\Helper\ProductHelper;
 use Nosto\NostoIntegration\Model\Operation\AffectedCategoryProductsSyncHandler;
-use Nosto\Scheduler\Model\Job\JobHelper;
+use Nosto\NostoIntegration\Service\JobGenerationStateUpdater;
+use Nosto\NostoIntegration\Service\ProductStreamSnapshotStore;
 use Nosto\Scheduler\Model\JobScheduler;
 use PHPUnit\Framework\TestCase;
 use Shopware\Core\Framework\Context;
@@ -34,6 +35,7 @@ final class AffectedCategoryProductsSyncHandlerTest extends TestCase
             Uuid::randomHex(),
             AffectedCategoryProductsSyncMessage::SOURCE_PRODUCT_STREAM,
             $streamId,
+            null,
             null,
             $context,
         );
@@ -79,13 +81,13 @@ final class AffectedCategoryProductsSyncHandlerTest extends TestCase
 
         self::assertCount(2, $scheduled);
         self::assertInstanceOf(ProductSyncMessage::class, $scheduled[0]);
-        self::assertSame($message->getJobId(), $scheduled[0]->getParentJobId());
+        self::assertSame($message->getParentJobId(), $scheduled[0]->getParentJobId());
         self::assertSame([
             $firstProductId => 'SW-1',
             $secondProductId => 'SW-2',
         ], $scheduled[0]->getProductIds());
         self::assertInstanceOf(AffectedCategoryProductsSyncMessage::class, $scheduled[1]);
-        self::assertSame($message->getJobId(), $scheduled[1]->getParentJobId());
+        self::assertSame($message->getParentJobId(), $scheduled[1]->getParentJobId());
         self::assertSame($streamId, $scheduled[1]->getSourceId());
         self::assertSame(20, $scheduled[1]->getLastAutoIncrement());
     }
@@ -100,6 +102,7 @@ final class AffectedCategoryProductsSyncHandlerTest extends TestCase
             Uuid::randomHex(),
             AffectedCategoryProductsSyncMessage::SOURCE_CATEGORY_ASSIGNMENT,
             $categoryId,
+            null,
             null,
             $context,
         );
@@ -162,7 +165,8 @@ final class AffectedCategoryProductsSyncHandlerTest extends TestCase
         return new AffectedCategoryProductsSyncHandler(
             $productRepository,
             $jobScheduler,
-            $this->createMock(JobHelper::class),
+            $this->createMock(JobGenerationStateUpdater::class),
+            $this->createMock(ProductStreamSnapshotStore::class),
             $configProvider,
             $accountProvider,
             $productHelper,
