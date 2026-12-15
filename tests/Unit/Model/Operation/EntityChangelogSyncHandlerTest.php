@@ -60,7 +60,13 @@ final class EntityChangelogSyncHandlerTest extends TestCase
         $repository->method('delete')->willReturnCallback($this->recordDeletes($deletedRows));
 
         $scheduled = [];
-        $handler = $this->handler($repository, $this->recordingScheduler($scheduled), $jobHelperRecorder);
+        $generationStateUpdater = new EntityChangelogRecordingGenerationStateUpdater();
+        $handler = $this->handler(
+            $repository,
+            $this->recordingScheduler($scheduled),
+            $jobHelperRecorder,
+            jobGenerationStateUpdater: $generationStateUpdater,
+        );
 
         $result = $handler->execute($message);
 
@@ -77,7 +83,8 @@ final class EntityChangelogSyncHandlerTest extends TestCase
         self::assertCount(3, $deletedRows[0]);
         self::assertSame(['id'], array_keys($deletedRows[0][0]));
         self::assertCount(1, $deletedRows[1]);
-        self::assertSame(2, $jobHelperRecorder->marks[1][1]);
+        self::assertSame([$message->getJobId(), 0, false], $jobHelperRecorder->marks[0]);
+        self::assertSame([[$message->getJobId(), 2]], $generationStateUpdater->completedGenerations);
     }
 
     public function testExecuteSchedulesDynamicCategoryProductsAsDirectChangelogChildren(): void
@@ -415,6 +422,7 @@ final class EntityChangelogSyncHandlerTest extends TestCase
         ?EntityRepository $productRepository = null,
         ?ProductHelper $productHelper = null,
         ?array $accounts = null,
+        ?JobGenerationStateUpdater $jobGenerationStateUpdater = null,
     ): EntityChangelogSyncHandler {
         $recorder = new EntityChangelogJobHelperRecorder();
 
@@ -441,7 +449,7 @@ final class EntityChangelogSyncHandlerTest extends TestCase
             $accountProvider,
             $productHelper ?? $this->createMock(ProductHelper::class),
             $logger ?? $this->createMock(LoggerInterface::class),
-            $this->createMock(JobGenerationStateUpdater::class),
+            $jobGenerationStateUpdater ?? $this->createMock(JobGenerationStateUpdater::class),
         );
     }
 
@@ -505,5 +513,22 @@ readonly class EntityChangelogRecordingJobHelper extends JobHelper
     public function markChildGenerationState(string $jobId, int $count, bool $done): void
     {
         $this->recorder->marks[] = [$jobId, $count, $done];
+    }
+}
+
+final class EntityChangelogRecordingGenerationStateUpdater extends JobGenerationStateUpdater
+{
+    /**
+     * @var list<array{0: string, 1: int}>
+     */
+    public array $completedGenerations = [];
+
+    public function __construct()
+    {
+    }
+
+    public function completeGeneration(string $jobId, int $childCount): void
+    {
+        $this->completedGenerations[] = [$jobId, $childCount];
     }
 }
