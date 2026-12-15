@@ -8,6 +8,7 @@ use Nosto\NostoIntegration\Decorator\Core\Content\Product\SalesChannel\Listing\P
 use Nosto\NostoIntegration\Model\ConfigProvider;
 use Nosto\NostoIntegration\Search\Analytics\CategoryImpressionSender;
 use Nosto\NostoIntegration\Search\Request\Handler\SortHandlers\RecommendationSortingHandler;
+use Nosto\NostoIntegration\Struct\CategoryImpression;
 use Nosto\NostoIntegration\Struct\NostoService;
 use Nosto\NostoIntegration\Struct\Pagination;
 use Nosto\NostoIntegration\Subscriber\CategoryImpressionSubscriber;
@@ -203,7 +204,6 @@ final class ProductListingRouteSingleProcessingTest extends TestCase
             $coreRoute,
             $logger,
             $repositoryFails,
-            $impressionSubscriber,
             $phpError,
             $categoryExists,
         );
@@ -265,6 +265,10 @@ final class ProductListingRouteSingleProcessingTest extends TestCase
 
         $result = $response->getResult();
         self::assertSame(self::CATEGORY_ID, $result->getCurrentFilter('navigationId'));
+        self::assertFalse(
+            $result->hasExtension(CategoryImpression::EXTENSION_NAME),
+            'the impression must not stay on the result',
+        );
         self::assertNull($result->getAvailableSortings()->getByKey('score'));
         self::assertNotNull($result->getAvailableSortings()->getByKey('name-asc'));
         if ($merchandisingOffered !== null) {
@@ -295,23 +299,38 @@ final class ProductListingRouteSingleProcessingTest extends TestCase
         }
     }
 
-    public function testDecoratorReplacingTheNostoResultSendsOnlyNostoProducts(): void
+    /**
+     * @return iterable<string, array{0: bool, 1: list<string>}>
+     */
+    public static function replacedResults(): iterable
     {
+        yield 'a copy of the Nosto result' => [true, ['p1', 'p2']];
+        yield 'a new result' => [false, []];
+    }
+
+    /**
+     * @param list<string> $expectedImpressionProductIds
+     */
+    #[DataProvider('replacedResults')]
+    public function testDecoratorReplacingTheNostoResultSendsOnlyNostoProducts(
+        bool $copiesNostoResult,
+        array $expectedImpressionProductIds,
+    ): void {
         [$impressionSubscriber, $impressions] = $this->createRecordingImpressionSubscriber();
         $nostoRoute = $this->createNostoRoute(
             $this->createMock(AbstractProductListingRoute::class),
             $this->createErrorCollectingLogger(),
             false,
-            $impressionSubscriber,
             false,
             true,
         );
 
-        // Another plugin's decorator between Nosto and Shopware's outer route: returns a new result with its own
-        // product x1 first.
-        $replacingRoute = new class($nostoRoute) extends AbstractProductListingRoute {
+        // Another plugin's decorator between Nosto and Shopware's outer route: returns another result with its own
+        // product x1 first. createFrom() copies the result's extensions, a new result has none.
+        $replacingRoute = new class($nostoRoute, $copiesNostoResult) extends AbstractProductListingRoute {
             public function __construct(
                 private readonly AbstractProductListingRoute $decorated,
+                private readonly bool $copiesNostoResult,
             ) {
             }
 
@@ -329,16 +348,26 @@ final class ProductListingRouteSingleProcessingTest extends TestCase
                 $nostoResult = $this->decorated->load($categoryId, $request, $context, $criteria)->getResult();
                 $x1 = new ProductEntity();
                 $x1->setId('x1');
-                $products = new ProductCollection([$x1, ...array_values($nostoResult->getElements())]);
+                $products = [$x1, ...array_values($nostoResult->getElements())];
 
-                return new ProductListingRouteResponse(ProductListingResult::createFrom(new EntitySearchResult(
-                    'product',
-                    $products->count(),
-                    $products,
-                    null,
-                    $criteria,
-                    $context->getContext(),
-                )));
+                if ($this->copiesNostoResult) {
+                    $result = ProductListingResult::createFrom($nostoResult);
+                    $result->clear();
+                    foreach ($products as $product) {
+                        $result->add($product);
+                    }
+                } else {
+                    $result = ProductListingResult::createFrom(new EntitySearchResult(
+                        'product',
+                        \count($products),
+                        new ProductCollection($products),
+                        null,
+                        $criteria,
+                        $context->getContext(),
+                    ));
+                }
+
+                return new ProductListingRouteResponse($result);
             }
         };
 
@@ -358,68 +387,12 @@ final class ProductListingRouteSingleProcessingTest extends TestCase
         $result = $route->load(self::CATEGORY_ID, $request, $this->createContext(true), new Criteria())->getResult();
 
         self::assertSame(['x1', 'p1', 'p2'], array_keys($result->getElements()));
-        self::assertSame(
-            [[
-                'category' => self::CATEGORY_ID,
-                'productIds' => ['p1', 'p2'],
-                'page' => 2,
-            ]],
-            $impressions->getArrayCopy(),
-        );
-    }
-
-    public function testStaleImpressionIsNotSentForALaterShopwareListing(): void
-    {
-        [$impressionSubscriber, $impressions] = $this->createRecordingImpressionSubscriber();
-        $request = Request::create('/navigation/' . self::CATEGORY_ID);
-        $category = new CategoryEntity();
-        $category->setId(self::CATEGORY_ID);
-
-        // An earlier Nosto load of the category on this request, whose result event was never dispatched.
-        $product = new ProductEntity();
-        $product->setId('p1');
-        $staleListing = ProductListingResult::createFrom(new EntitySearchResult(
-            'product',
-            1,
-            new ProductCollection([$product]),
-            null,
-            new Criteria(),
-            Context::createDefaultContext(),
-        ));
-        $impressionSubscriber->deferImpression($request, $staleListing, $category, 1);
-
-        // Loaded again, now by Shopware, with the same product.
-        $coreRoute = $this->createMock(AbstractProductListingRoute::class);
-        $coreRoute->method('load')->willReturnCallback(
-            static fn (string $categoryId, Request $request, SalesChannelContext $context, Criteria $criteria) => new ProductListingRouteResponse(
-                ProductListingResult::createFrom(new EntitySearchResult(
-                    'product',
-                    1,
-                    new ProductCollection([$product]),
-                    null,
-                    $criteria,
-                    $context->getContext(),
-                )),
-            ),
-        );
-        $dispatcher = new EventDispatcher();
-        $dispatcher->addSubscriber($impressionSubscriber);
-        $route = new ResolveCriteriaProductListingRoute(
-            $this->createNostoRoute(
-                $coreRoute,
-                $this->createErrorCollectingLogger(),
-                false,
-                $impressionSubscriber,
-                false,
-                true,
-            ),
-            $dispatcher,
-            new CompositeListingProcessor([new CountingListingProcessor()]),
-        );
-
-        $route->load(self::CATEGORY_ID, $request, $this->createContext(false), new Criteria());
-
-        self::assertSame([], $impressions->getArrayCopy());
+        $expectedImpressions = $expectedImpressionProductIds === [] ? [] : [[
+            'category' => self::CATEGORY_ID,
+            'productIds' => $expectedImpressionProductIds,
+            'page' => 2,
+        ]];
+        self::assertSame($expectedImpressions, $impressions->getArrayCopy());
     }
 
     /**
@@ -477,7 +450,6 @@ final class ProductListingRouteSingleProcessingTest extends TestCase
         AbstractProductListingRoute $coreRoute,
         AbstractLogger $logger,
         bool $repositoryFails,
-        CategoryImpressionSubscriber $impressionSubscriber,
         bool $phpError,
         bool $categoryExists,
     ): ProductListingRoute {
@@ -533,7 +505,6 @@ final class ProductListingRouteSingleProcessingTest extends TestCase
             $this->createMock(ProductStreamBuilderInterface::class),
             $configProvider,
             $logger,
-            $impressionSubscriber,
         );
     }
 

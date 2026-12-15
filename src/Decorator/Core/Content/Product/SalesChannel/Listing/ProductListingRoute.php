@@ -5,7 +5,7 @@ declare(strict_types=1);
 namespace Nosto\NostoIntegration\Decorator\Core\Content\Product\SalesChannel\Listing;
 
 use Nosto\NostoIntegration\Model\ConfigProvider;
-use Nosto\NostoIntegration\Subscriber\CategoryImpressionSubscriber;
+use Nosto\NostoIntegration\Struct\CategoryImpression;
 use Nosto\NostoIntegration\Traits\SearchResultHelper;
 use Nosto\NostoIntegration\Utils\NostoCriteriaFactory;
 use Nosto\NostoIntegration\Utils\SearchHelper;
@@ -38,7 +38,6 @@ class ProductListingRoute extends AbstractProductListingRoute
         private readonly ProductStreamBuilderInterface $productStreamBuilder,
         private readonly ConfigProvider $configProvider,
         private readonly LoggerInterface $logger,
-        private readonly CategoryImpressionSubscriber $impressionSubscriber,
     ) {
     }
 
@@ -53,9 +52,6 @@ class ProductListingRoute extends AbstractProductListingRoute
         SalesChannelContext $context,
         Criteria $criteria,
     ): ProductListingRouteResponse {
-        // A new load of this category: an impression still pending from an earlier load missed its result event.
-        $this->impressionSubscriber->discardImpressions($request, $categoryId);
-
         $originalRequest = Request::create(
             $request->getUri(),
             $request->getMethod(),
@@ -149,9 +145,12 @@ class ProductListingRoute extends AbstractProductListingRoute
         $page = $this->getNostoResultPage($criteria, $request);
         $productListing->setPage($page);
 
-        // Sent once the outer route has dispatched ProductListingResultEvent, so subscribers
-        // that change the products run first.
-        $this->impressionSubscriber->deferImpression($request, $productListing, $category, $page);
+        // Sent by CategoryImpressionSubscriber once the outer route has dispatched ProductListingResultEvent, so
+        // subscribers that change the products run first.
+        $productListing->addExtension(
+            CategoryImpression::EXTENSION_NAME,
+            CategoryImpression::fromListing($productListing, $category, $page),
+        );
 
         return new ProductListingRouteResponse($productListing);
     }

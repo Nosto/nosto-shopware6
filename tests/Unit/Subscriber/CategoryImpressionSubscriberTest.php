@@ -4,7 +4,9 @@ declare(strict_types=1);
 
 namespace Nosto\NostoIntegration\Tests\Unit\Subscriber;
 
+use Doctrine\DBAL\Connection;
 use Nosto\NostoIntegration\Search\Analytics\CategoryImpressionSender;
+use Nosto\NostoIntegration\Struct\CategoryImpression;
 use Nosto\NostoIntegration\Subscriber\CategoryImpressionSubscriber;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
@@ -17,10 +19,14 @@ use Shopware\Core\Framework\Context;
 use Shopware\Core\Framework\DataAbstractionLayer\EntityCollection;
 use Shopware\Core\Framework\DataAbstractionLayer\PartialEntity;
 use Shopware\Core\Framework\DataAbstractionLayer\Search\Criteria;
+use Shopware\Core\System\SalesChannel\Api\ResponseFields;
+use Shopware\Core\System\SalesChannel\Api\StructEncoder;
+use Shopware\Core\System\SalesChannel\Entity\DefinitionRegistryChain;
 use Shopware\Core\System\SalesChannel\SalesChannelContext;
 use Symfony\Component\EventDispatcher\EventDispatcher;
 use Symfony\Component\HttpFoundation\Request;
-use Symfony\Component\HttpKernel\KernelEvents;
+use Symfony\Component\Serializer\Normalizer\JsonSerializableNormalizer;
+use Symfony\Component\Serializer\Serializer;
 
 final class CategoryImpressionSubscriberTest extends TestCase
 {
@@ -29,15 +35,19 @@ final class CategoryImpressionSubscriberTest extends TestCase
      */
     private array $sent = [];
 
+    public function testListenerHasLowestPriority(): void
+    {
+        self::assertSame(
+            ['onProductListingResult', PHP_INT_MIN],
+            CategoryImpressionSubscriber::getSubscribedEvents()[ProductListingResultEvent::class],
+        );
+    }
+
     public function testRunsAfterOtherResultSubscribers(): void
     {
-        $subscriber = $this->createSubscriber();
-        $listing = $this->createListing('category-a', ['p1', 'p2', 'p3']);
-        $request = new Request();
-        $subscriber->deferImpression($request, $listing, $this->createCategory('category-a'), 1);
+        $listing = $this->createNostoListing('category-a', ['p1', 'p2', 'p3'], 1);
 
-        $dispatcher = new EventDispatcher();
-        $dispatcher->addSubscriber($subscriber);
+        $dispatcher = $this->createDispatcher();
         $sentBeforeOtherListener = null;
         $dispatcher->addListener(
             ProductListingResultEvent::class,
@@ -46,206 +56,66 @@ final class CategoryImpressionSubscriberTest extends TestCase
                 $event->getResult()->remove('p2');
             },
         );
-        $dispatcher->dispatch(new ProductListingResultEvent($request, $listing, $this->createContext()));
+        $dispatcher->dispatch($this->createEvent($listing));
 
         self::assertFalse($sentBeforeOtherListener, 'the impression must be sent after the other listeners');
-        self::assertSame([[
-            'productIds' => ['p1', 'p3'],
-            'category' => 'category-a',
-            'page' => 1,
-        ]], $this->sent);
+        self::assertSame([$this->impression(['p1', 'p3'], 'category-a', 1)], $this->sent);
     }
 
-    public function testSendsTheDeferredImpressionOnce(): void
+    public function testSendsTheImpressionOnceAndRemovesTheExtension(): void
     {
         $subscriber = $this->createSubscriber();
-        $listing = $this->createListing('category-a', ['p1', 'p2']);
-        $request = new Request();
-        $subscriber->deferImpression($request, $listing, $this->createCategory('category-a'), 3);
+        $listing = $this->createNostoListing('category-a', ['p1', 'p2'], 3);
 
-        $event = new ProductListingResultEvent($request, $listing, $this->createContext());
-        $this->dispatch($subscriber, $event);
-        $this->dispatch($subscriber, $event);
+        $event = $this->createEvent($listing);
+        $subscriber->onProductListingResult($event);
+        $subscriber->onProductListingResult($event);
 
-        self::assertSame([[
-            'productIds' => ['p1', 'p2'],
-            'category' => 'category-a',
-            'page' => 3,
-        ]], $this->sent);
+        self::assertSame([$this->impression(['p1', 'p2'], 'category-a', 3)], $this->sent);
+        self::assertFalse($listing->hasExtension(CategoryImpression::EXTENSION_NAME));
     }
 
-    public function testReplacedResultSendsOnlyTheNostoProductsStillShown(): void
+    public function testListingWithoutImpressionSendsNothing(): void
     {
-        $subscriber = $this->createSubscriber();
-        $request = new Request();
-        $subscriber->deferImpression(
-            $request,
-            $this->createListing('category-a', ['p1', 'p2', 'p3']),
-            $this->createCategory('category-a'),
-            2,
+        // E.g. a listing Shopware handled, or a new result another decorator replaced Nosto's result with: those
+        // products are not Nosto results.
+        $this->createSubscriber()->onProductListingResult(
+            $this->createEvent($this->createListing('category-a', ['p1'])),
         );
-
-        // Another decorator between the Nosto route and Shopware's outer route returned a new result object,
-        // reordered and mixed with its own product x1.
-        $this->dispatch($subscriber, new ProductListingResultEvent(
-            $request,
-            $this->createListing('category-a', ['p3', 'x1', 'p1']),
-            $this->createContext(),
-        ));
-
-        self::assertSame([[
-            'productIds' => ['p3', 'p1'],
-            'category' => 'category-a',
-            'page' => 2,
-        ]], $this->sent);
-    }
-
-    public function testReplacedResultWithoutNostoProductsSendsNothing(): void
-    {
-        $subscriber = $this->createSubscriber();
-        $request = new Request();
-        $subscriber->deferImpression(
-            $request,
-            $this->createListing('category-a', ['p1', 'p2']),
-            $this->createCategory('category-a'),
-            1,
-        );
-
-        $this->dispatch($subscriber, new ProductListingResultEvent(
-            $request,
-            $this->createListing('category-a', ['x1', 'x2']),
-            $this->createContext(),
-        ));
 
         self::assertSame([], $this->sent);
     }
 
-    public function testMatchesNostoResultBeforeCategory(): void
+    public function testResultCopiedFromNostosSendsOnlyTheNostoProductsStillShown(): void
     {
-        $subscriber = $this->createSubscriber();
-        $request = new Request();
-        $first = $this->createListing('category-a', ['p1']);
-        $second = $this->createListing('category-a', ['p2']);
-        $subscriber->deferImpression($request, $first, $this->createCategory('category-a'), 1);
-        $subscriber->deferImpression($request, $second, $this->createCategory('category-a'), 2);
+        $nostoListing = $this->createNostoListing('category-a', ['p1', 'p2', 'p3'], 2);
 
-        $this->dispatch($subscriber, new ProductListingResultEvent($request, $second, $this->createContext()));
-        $this->dispatch($subscriber, new ProductListingResultEvent($request, $first, $this->createContext()));
+        // Another decorator between the Nosto route and Shopware's outer route returned a copy of Nosto's result,
+        // reordered and mixed with its own product x1. createFrom() copies the extensions.
+        $copy = ProductListingResult::createFrom($nostoListing);
+        $copy->clear();
+        foreach (['p3', 'x1', 'p1'] as $id) {
+            $copy->add($this->createProduct($id));
+        }
+        $this->createSubscriber()->onProductListingResult($this->createEvent($copy));
 
-        self::assertSame([
-            [
-                'productIds' => ['p2'],
-                'category' => 'category-a',
-                'page' => 2,
-            ],
-            [
-                'productIds' => ['p1'],
-                'category' => 'category-a',
-                'page' => 1,
-            ],
-        ], $this->sent);
-    }
-
-    public function testNothingIsSentWhenTheResultEventIsNotDispatched(): void
-    {
-        $subscriber = $this->createSubscriber();
-        $request = new Request();
-        $listing = $this->createListing('category-a', ['p1']);
-        $subscriber->deferImpression($request, $listing, $this->createCategory('category-a'), 1);
-
-        // E.g. a listing processor threw after the Nosto route returned. The end of the request drops it.
-        $subscriber->reset();
-        $this->dispatch($subscriber, new ProductListingResultEvent($request, $listing, $this->createContext()));
-
-        self::assertSame([], $this->sent);
-    }
-
-    public function testListingsNotHandledByNostoSendNoImpression(): void
-    {
-        $subscriber = $this->createSubscriber();
-        $request = new Request();
-        $subscriber->deferImpression(
-            $request,
-            $this->createListing('category-a', ['p1']),
-            $this->createCategory('category-a'),
-            1,
-        );
-
-        // Another category on the same request, and the same category on another request.
-        $this->dispatch($subscriber, new ProductListingResultEvent(
-            $request,
-            $this->createListing('category-b', ['p1']),
-            $this->createContext(),
-        ));
-        $this->dispatch($subscriber, new ProductListingResultEvent(
-            new Request(),
-            $this->createListing('category-a', ['p1']),
-            $this->createContext(),
-        ));
-
-        self::assertSame([], $this->sent);
+        self::assertSame([$this->impression(['p3', 'p1'], 'category-a', 2)], $this->sent);
     }
 
     public function testSubscriberRemovingAllNostoProductsSendsNothing(): void
     {
-        $subscriber = $this->createSubscriber();
-        $request = new Request();
-        $listing = $this->createListing('category-a', ['p1', 'p2']);
-        $subscriber->deferImpression($request, $listing, $this->createCategory('category-a'), 1);
-
+        $listing = $this->createNostoListing('category-a', ['p1', 'p2'], 1);
         $listing->remove('p1');
         $listing->remove('p2');
-        $this->dispatch($subscriber, new ProductListingResultEvent($request, $listing, $this->createContext()));
+
+        $this->createSubscriber()->onProductListingResult($this->createEvent($listing));
 
         self::assertSame([], $this->sent);
-    }
-
-    public function testEndOfRequestDropsPendingImpressions(): void
-    {
-        self::assertSame(
-            ['reset', 0],
-            CategoryImpressionSubscriber::getSubscribedEvents()[KernelEvents::TERMINATE],
-        );
-    }
-
-    public function testDiscardDropsTheStaleImpressionOfTheCategoryOnly(): void
-    {
-        $subscriber = $this->createSubscriber();
-        $request = new Request();
-        // Nosto handled both, but their result events were never dispatched.
-        $subscriber->deferImpression(
-            $request,
-            $this->createListing('category-a', ['p1']),
-            $this->createCategory('category-a'),
-            1,
-        );
-        $categoryB = $this->createListing('category-b', ['p2']);
-        $subscriber->deferImpression($request, $categoryB, $this->createCategory('category-b'), 1);
-
-        // Category a is loaded again, and Shopware handles it with the same product.
-        $subscriber->discardImpressions($request, 'category-a');
-        $this->dispatch($subscriber, new ProductListingResultEvent(
-            $request,
-            $this->createListing('category-a', ['p1']),
-            $this->createContext(),
-        ));
-        self::assertSame([], $this->sent);
-
-        $this->dispatch(
-            $subscriber,
-            new ProductListingResultEvent($request, $categoryB, $this->createContext()),
-        );
-        self::assertSame([[
-            'productIds' => ['p2'],
-            'category' => 'category-b',
-            'page' => 1,
-        ]], $this->sent);
+        self::assertFalse($listing->hasExtension(CategoryImpression::EXTENSION_NAME));
     }
 
     public function testElementsThatAreNoProductEntitiesAreSkipped(): void
     {
-        $subscriber = $this->createSubscriber();
-        $request = new Request();
         $partial = new PartialEntity();
         $partial->setUniqueIdentifier('partial');
         $listing = new ProductListingResult(
@@ -256,98 +126,38 @@ final class CategoryImpressionSubscriberTest extends TestCase
             new Criteria(),
             Context::createDefaultContext(),
         );
-
-        $subscriber->deferImpression($request, $listing, $this->createCategory('category-a'), 1);
-        $this->dispatch($subscriber, new ProductListingResultEvent($request, $listing, $this->createContext()));
-
-        self::assertSame([[
-            'productIds' => ['p1'],
-            'category' => 'category-a',
-            'page' => 1,
-        ]], $this->sent);
-    }
-
-    public function testNestedLoadOfTheSameCategoryKeepsTheImpressionOfThePage(): void
-    {
-        $subscriber = $this->createSubscriber();
-        $request = new Request();
-        $category = $this->createCategory('category-a');
-        $pageListing = $this->createListing('category-a', ['p1', 'p2']);
-        $subscriber->deferImpression($request, $pageListing, $category, 1);
-
-        $dispatcher = new EventDispatcher();
-        $dispatcher->addSubscriber($subscriber);
-        // A listener that loads the same category again while the page's event is dispatched, here handled by
-        // Shopware with an overlapping product. The Nosto route discards first, then the result event follows.
-        $dispatcher->addListener(
-            ProductListingResultEvent::class,
-            function (ProductListingResultEvent $event) use ($subscriber, $dispatcher, $request): void {
-                if ($event->getResult()->getCurrentFilter('navigationId') !== 'category-a'
-                    || $event->getResult()->has('x1')
-                ) {
-                    return;
-                }
-                $subscriber->discardImpressions($request, 'category-a');
-                $dispatcher->dispatch(new ProductListingResultEvent(
-                    $request,
-                    $this->createListing('category-a', ['x1', 'p1']),
-                    $this->createContext(),
-                ));
-            },
+        $listing->addExtension(
+            CategoryImpression::EXTENSION_NAME,
+            CategoryImpression::fromListing($listing, $this->createCategory('category-a'), 1),
         );
 
-        $dispatcher->dispatch(new ProductListingResultEvent($request, $pageListing, $this->createContext()));
+        $this->createSubscriber()->onProductListingResult($this->createEvent($listing));
 
-        self::assertSame([[
-            'productIds' => ['p1', 'p2'],
-            'category' => 'category-a',
-            'page' => 1,
-        ]], $this->sent);
+        self::assertSame([$this->impression(['p1'], 'category-a', 1)], $this->sent);
     }
 
     public function testNestedNostoLoadSendsBothImpressions(): void
     {
-        $subscriber = $this->createSubscriber();
-        $request = new Request();
-        $category = $this->createCategory('category-a');
-        $pageListing = $this->createListing('category-a', ['p1', 'p2']);
-        $subscriber->deferImpression($request, $pageListing, $category, 1);
+        $pageListing = $this->createNostoListing('category-a', ['p1', 'p2'], 1);
+        $nestedListing = $this->createNostoListing('category-a', ['p3'], 2);
 
-        $dispatcher = new EventDispatcher();
-        $dispatcher->addSubscriber($subscriber);
-        $nestedListing = $this->createListing('category-a', ['p3']);
+        // A listener loads the same category again while the page's event is dispatched, also handled by Nosto.
+        $dispatcher = $this->createDispatcher();
         $dispatcher->addListener(
             ProductListingResultEvent::class,
-            function (ProductListingResultEvent $event) use (
-                $subscriber,
-                $dispatcher,
-                $request,
-                $category,
-                $pageListing,
-                $nestedListing
-            ): void {
+            function (ProductListingResultEvent $event) use ($dispatcher, $pageListing, $nestedListing): void {
                 if ($event->getResult() !== $pageListing) {
                     return;
                 }
-                $subscriber->discardImpressions($request, 'category-a');
-                $subscriber->deferImpression($request, $nestedListing, $category, 2);
-                $dispatcher->dispatch(new ProductListingResultEvent($request, $nestedListing, $this->createContext()));
+                $dispatcher->dispatch($this->createEvent($nestedListing));
             },
         );
 
-        $dispatcher->dispatch(new ProductListingResultEvent($request, $pageListing, $this->createContext()));
+        $dispatcher->dispatch($this->createEvent($pageListing));
 
         self::assertSame([
-            [
-                'productIds' => ['p3'],
-                'category' => 'category-a',
-                'page' => 2,
-            ],
-            [
-                'productIds' => ['p1', 'p2'],
-                'category' => 'category-a',
-                'page' => 1,
-            ],
+            $this->impression(['p3'], 'category-a', 2),
+            $this->impression(['p1', 'p2'], 'category-a', 1),
         ], $this->sent);
     }
 
@@ -361,15 +171,11 @@ final class CategoryImpressionSubscriberTest extends TestCase
     }
 
     #[DataProvider('interruptedDispatch')]
-    public function testClaimedImpressionOfAnInterruptedEventIsNeverSentLater(bool $throw): void
+    public function testInterruptedEventSendsNothing(bool $throw): void
     {
-        $subscriber = $this->createSubscriber();
-        $request = new Request();
-        $pageListing = $this->createListing('category-a', ['p1', 'p2']);
-        $subscriber->deferImpression($request, $pageListing, $this->createCategory('category-a'), 1);
+        $pageListing = $this->createNostoListing('category-a', ['p1', 'p2'], 1);
 
-        $dispatcher = new EventDispatcher();
-        $dispatcher->addSubscriber($subscriber);
+        $dispatcher = $this->createDispatcher();
         $dispatcher->addListener(
             ProductListingResultEvent::class,
             static function (ProductListingResultEvent $event) use ($pageListing, $throw): void {
@@ -384,71 +190,63 @@ final class CategoryImpressionSubscriberTest extends TestCase
         );
 
         try {
-            $dispatcher->dispatch(new ProductListingResultEvent($request, $pageListing, $this->createContext()));
+            $dispatcher->dispatch($this->createEvent($pageListing));
         } catch (\RuntimeException) {
             // The caller recovers, e.g. a CMS element that renders without the listing.
         }
 
-        // Later on the same request: the category is loaded again, Shopware handles it with an overlapping product.
-        // Mirrors the Nosto route's call at the start of each load; the assertion does not depend on it.
-        $subscriber->discardImpressions($request, 'category-a');
-        $dispatcher->dispatch(new ProductListingResultEvent(
-            $request,
-            $this->createListing('category-a', ['p1']),
-            $this->createContext(),
-        ));
-
         self::assertSame([], $this->sent);
-    }
-
-    public function testAnEventClaimsOnlyOneImpression(): void
-    {
-        $subscriber = $this->createSubscriber();
-        $request = new Request();
-        $category = $this->createCategory('category-a');
-        $first = $this->createListing('category-a', ['p1']);
-        $second = $this->createListing('category-a', ['p2']);
-        $subscriber->deferImpression($request, $first, $category, 1);
-        $subscriber->deferImpression($request, $second, $category, 2);
-
-        // Claimed twice, e.g. when the event is dispatched again while it is dispatched.
-        $firstEvent = new ProductListingResultEvent($request, $first, $this->createContext());
-        $subscriber->claimImpression($firstEvent);
-        $subscriber->claimImpression($firstEvent);
-        $subscriber->onProductListingResult($firstEvent);
-
-        // The other impression is still available for its own event.
-        $this->dispatch($subscriber, new ProductListingResultEvent($request, $second, $this->createContext()));
-
-        self::assertSame([
-            [
-                'productIds' => ['p1'],
-                'category' => 'category-a',
-                'page' => 1,
-            ],
-            [
-                'productIds' => ['p2'],
-                'category' => 'category-a',
-                'page' => 2,
-            ],
-        ], $this->sent);
-    }
-
-    public function testListenersAreRegisteredFirstAndLast(): void
-    {
-        self::assertSame(
-            [['claimImpression', PHP_INT_MAX], ['onProductListingResult', PHP_INT_MIN]],
-            CategoryImpressionSubscriber::getSubscribedEvents()[ProductListingResultEvent::class],
-        );
+        // Left on the result: only its name and apiAlias reach a Store API response, see testStoreApiResponse().
+        self::assertTrue($pageListing->hasExtension(CategoryImpression::EXTENSION_NAME));
     }
 
     /**
-     * Runs both listeners, as the event dispatcher does.
+     * @return iterable<string, array{0: bool, 1: array<string, mixed>|null}>
      */
-    private function dispatch(CategoryImpressionSubscriber $subscriber, ProductListingResultEvent $event): void
+    public static function storeApiResponses(): iterable
     {
-        $subscriber->claimImpression($event);
-        $subscriber->onProductListingResult($event);
+        yield 'after the result event' => [true, null];
+        yield 'without the result event' => [
+            false,
+            [
+                CategoryImpression::EXTENSION_NAME => [
+                    'apiAlias' => 'nosto_nosto_integration_struct_category_impression',
+                ],
+            ],
+        ];
+    }
+
+    /**
+     * @param array<string, mixed>|null $expectedExtensions
+     */
+    #[DataProvider('storeApiResponses')]
+    public function testStoreApiResponse(bool $dispatched, ?array $expectedExtensions): void
+    {
+        $listing = $this->createNostoListing('category-a', ['p1'], 1);
+        if ($dispatched) {
+            $this->createSubscriber()->onProductListingResult($this->createEvent($listing));
+        }
+
+        $registry = $this->createMock(DefinitionRegistryChain::class);
+        $registry->method('has')->willReturn(false);
+        $encoder = new StructEncoder(
+            $registry,
+            new Serializer([new JsonSerializableNormalizer()]),
+            $this->createMock(Connection::class),
+        );
+
+        $response = $encoder->encode($listing, new ResponseFields(null));
+
+        // Never the category, page or product ids.
+        self::assertSame($expectedExtensions, $response['extensions'] ?? null);
+    }
+
+    private function createDispatcher(): EventDispatcher
+    {
+        $dispatcher = new EventDispatcher();
+        $dispatcher->addSubscriber($this->createSubscriber());
+
+        return $dispatcher;
     }
 
     private function createSubscriber(): CategoryImpressionSubscriber
@@ -461,18 +259,34 @@ final class CategoryImpressionSubscriberTest extends TestCase
                 CategoryEntity $category,
                 int $page,
             ): void {
-                $this->sent[] = [
-                    'productIds' => array_map(
-                        static fn (ProductEntity $product): string => $product->getId(),
-                        $products,
-                    ),
-                    'category' => $category->getId(),
-                    'page' => $page,
-                ];
+                $this->sent[] = $this->impression(
+                    array_map(static fn (ProductEntity $product): string => $product->getId(), $products),
+                    $category->getId(),
+                    $page,
+                );
             },
         );
 
         return new CategoryImpressionSubscriber($sender);
+    }
+
+    private function createEvent(ProductListingResult $listing): ProductListingResultEvent
+    {
+        return new ProductListingResultEvent(new Request(), $listing, $this->createMock(SalesChannelContext::class));
+    }
+
+    /**
+     * @param list<string> $productIds
+     *
+     * @return array{productIds: list<string>, category: ?string, page: int}
+     */
+    private function impression(array $productIds, ?string $categoryId, int $page): array
+    {
+        return [
+            'productIds' => $productIds,
+            'category' => $categoryId,
+            'page' => $page,
+        ];
     }
 
     private function createCategory(string $id): CategoryEntity
@@ -481,6 +295,22 @@ final class CategoryImpressionSubscriberTest extends TestCase
         $category->setId($id);
 
         return $category;
+    }
+
+    /**
+     * A result as the Nosto listing route returns it.
+     *
+     * @param list<string> $productIds
+     */
+    private function createNostoListing(string $categoryId, array $productIds, int $page): ProductListingResult
+    {
+        $listing = $this->createListing($categoryId, $productIds);
+        $listing->addExtension(
+            CategoryImpression::EXTENSION_NAME,
+            CategoryImpression::fromListing($listing, $this->createCategory($categoryId), $page),
+        );
+
+        return $listing;
     }
 
     /**
@@ -512,10 +342,5 @@ final class CategoryImpressionSubscriberTest extends TestCase
         $product->setId($id);
 
         return $product;
-    }
-
-    private function createContext(): SalesChannelContext
-    {
-        return $this->createMock(SalesChannelContext::class);
     }
 }
