@@ -11,9 +11,12 @@ use GuzzleHttp\HandlerStack;
 use GuzzleHttp\Middleware;
 use GuzzleHttp\Psr7\Request as Psr7Request;
 use GuzzleHttp\Psr7\Response;
+use Nosto\NostoIntegration\Model\ConfigProvider;
+use Nosto\NostoIntegration\Search\ListingDiagnostics;
 use Nosto\NostoIntegration\Search\Request\SessionParamsProvider;
 use PHPUnit\Framework\TestCase;
 use Psr\Log\NullLogger;
+use Shopware\Core\System\SalesChannel\SalesChannelContext;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\Session\Session;
 use Symfony\Component\HttpFoundation\Session\Storage\MockArraySessionStorage;
@@ -133,12 +136,22 @@ final class SessionParamsProviderTest extends TestCase
         $provider = $this->createProvider([new Response(200, [], (string) json_encode($this->ev1Response()))]);
         $session = new Session(new MockArraySessionStorage());
 
-        $first = $provider->getSessionParams($this->createRequest(null, $session), self::ACCOUNT_ID, false);
-        $second = $provider->getSessionParams($this->createRequest(null, $session), self::ACCOUNT_ID, false);
+        $liveRequest = $this->createRequest(null, $session);
+        $cachedRequest = $this->createRequest(null, $session);
+        $configProvider = $this->createMock(ConfigProvider::class);
+        $configProvider->method('isEnabledListingDiagnosticsHeaders')->willReturn(true);
+        $context = $this->createMock(SalesChannelContext::class);
+        ListingDiagnostics::initialize($liveRequest, $configProvider, $context);
+        ListingDiagnostics::initialize($cachedRequest, $configProvider, $context);
+
+        $first = $provider->getSessionParams($liveRequest, self::ACCOUNT_ID, false);
+        $second = $provider->getSessionParams($cachedRequest, self::ACCOUNT_ID, false);
 
         self::assertNotNull($first);
         self::assertSame($first, $second);
         self::assertCount(1, $this->history);
+        self::assertArrayHasKey('session-params', ListingDiagnostics::requestTimings($liveRequest));
+        self::assertSame([], ListingDiagnostics::requestTimings($cachedRequest));
     }
 
     public function testFetchesOncePerRequestWithoutSession(): void

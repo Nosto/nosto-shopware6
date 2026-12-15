@@ -66,7 +66,6 @@ class ProductListingRoute extends AbstractProductListingRoute
         Criteria $criteria = null,
     ): ProductListingRouteResponse {
         ListingDiagnostics::initialize($request, $this->configProvider, $context);
-        $listingStart = ListingDiagnostics::isEnabled($request) ? hrtime(true) : null;
         $originalRequest = Request::create(
             $request->getUri(),
             $request->getMethod(),
@@ -142,11 +141,7 @@ class ProductListingRoute extends AbstractProductListingRoute
             );
 
             $this->sendImpressionAnalytics($context, $productListing, $category, $request);
-            ListingDiagnostics::recordSource(
-                $request,
-                ListingDiagnostics::LISTING_SOURCE,
-                $productListing->count() ? 'nosto' : 'nosto-empty',
-            );
+            ListingDiagnostics::recordSource($request, ListingDiagnostics::LISTING_SOURCE, 'nosto');
             return new ProductListingRouteResponse($productListing);
         } catch (RoutingException $e) {
             ListingDiagnostics::recordSource($request, ListingDiagnostics::LISTING_SOURCE, 'shopware-fallback');
@@ -166,10 +161,6 @@ class ProductListingRoute extends AbstractProductListingRoute
                 $originalContext ?? $context,
                 $originalCriteria ?? $criteria,
             );
-        } finally {
-            if ($listingStart !== null) {
-                ListingDiagnostics::recordInterval($request, 'listing', $listingStart, hrtime(true));
-            }
         }
     }
 
@@ -250,7 +241,16 @@ class ProductListingRoute extends AbstractProductListingRoute
                 $category->getId() ?? null,
             );
 
-            $tracker->impression($metadata, $productIds, $page, SearchHelper::getABTestsFromCookie($request));
+            ListingDiagnostics::measure(
+                $request,
+                'analytics',
+                fn () => $tracker->impression(
+                    $metadata,
+                    $productIds,
+                    $page,
+                    SearchHelper::getABTestsFromCookie($request),
+                ),
+            );
         } catch (\Throwable $e) {
             //@ToDo maybe send the the error to the nosto
             //Just log the error and proceed

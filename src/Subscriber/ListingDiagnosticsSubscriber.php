@@ -16,15 +16,12 @@ use Symfony\Component\HttpKernel\KernelEvents;
 final class ListingDiagnosticsSubscriber implements EventSubscriberInterface
 {
     private const TIMING_HEADERS = [
-        'facet' => 'X-Nosto-Facet',
-        'search' => 'X-Nosto-Search',
-        'cm' => 'X-Nosto-CM',
-        'hydration' => 'X-Nosto-Hydration',
-        'twig' => 'X-Nosto-Twig',
-        'pre-listing' => 'X-Nosto-Pre-Listing',
-        'listing' => 'X-Nosto-Listing-Processing',
-        'post-twig' => 'X-Nosto-Post-Twig',
-        'unmeasured' => 'X-Nosto-Unmeasured',
+        'facet' => 'X-Nosto-Facet-Time',
+        'search' => 'X-Nosto-Search-Time',
+        'cm' => 'X-Nosto-Category-Time',
+        'hydration' => 'X-Nosto-Shopware-Product-Load-Time',
+        'analytics' => 'X-Nosto-Analytics-Time',
+        'session-params' => 'X-Nosto-Session-Params-Time',
     ];
 
     private const COUNT_HEADERS = [
@@ -63,11 +60,10 @@ final class ListingDiagnosticsSubscriber implements EventSubscriberInterface
         $headers = $event->getResponse()->headers;
         $startedAt = $request->server->get('REQUEST_TIME_FLOAT');
         $measuredAt = microtime(true);
-        $finishedAt = hrtime(true);
         $serverTime = is_numeric($startedAt) && $startedAt > 0 && $startedAt <= $measuredAt
             ? ($measuredAt - (float) $startedAt) * 1000
             : null;
-        $timings = ListingDiagnostics::requestTimings($request, $finishedAt, $serverTime);
+        $timings = ListingDiagnostics::requestTimings($request);
         foreach (self::TIMING_HEADERS as $stage => $header) {
             if (isset($timings[$stage])) {
                 $headers->set($header, sprintf('%.2Fms', $timings[$stage]));
@@ -85,13 +81,17 @@ final class ListingDiagnosticsSubscriber implements EventSubscriberInterface
         if ($listingSource !== null) {
             $headers->set('X-Nosto-Listing-Source', $listingSource);
         }
+        $listingOutcome = $attributes->get(ListingDiagnostics::LISTING_OUTCOME);
+        if ($listingOutcome !== null) {
+            $headers->set('X-Nosto-Listing-Outcome', $listingOutcome);
+        }
         $facetSource = $attributes->get(ListingDiagnostics::FACET_SOURCE);
         if ($facetSource !== null) {
             $headers->set('X-Nosto-Facet-Source', $facetSource);
         }
 
         if ($serverTime !== null) {
-            $headers->set('X-Nosto-Server-Time', sprintf('%.2Fms', $serverTime));
+            $headers->set('X-Nosto-Total-Time', sprintf('%.2Fms', $serverTime));
         }
         $headers->set(
             'X-Nosto-Measured-At',
