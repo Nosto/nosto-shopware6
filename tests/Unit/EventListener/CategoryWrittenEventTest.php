@@ -10,10 +10,13 @@ use PHPUnit\Framework\MockObject\MockObject;
 use PHPUnit\Framework\TestCase;
 use Psr\Log\LoggerInterface;
 use RuntimeException;
+use Shopware\Core\Content\Category\Aggregate\CategoryTranslation\CategoryTranslationCollection;
 use Shopware\Core\Content\Category\Aggregate\CategoryTranslation\CategoryTranslationDefinition;
+use Shopware\Core\Content\Category\Aggregate\CategoryTranslation\CategoryTranslationEntity;
 use Shopware\Core\Content\Category\CategoryCollection;
 use Shopware\Core\Content\Category\CategoryDefinition;
 use Shopware\Core\Content\Category\CategoryEntity;
+use Shopware\Core\Defaults;
 use Shopware\Core\Framework\Context;
 use Shopware\Core\Framework\DataAbstractionLayer\EntityRepository;
 use Shopware\Core\Framework\DataAbstractionLayer\Event\EntityWriteEvent;
@@ -112,7 +115,10 @@ final class CategoryWrittenEventTest extends TestCase
         $streamId = Uuid::randomHex();
         $listener = new CategoryWrittenEvent(
             $eventsWriter,
-            $this->categoryRepository([$this->dynamic($streamId), $this->dynamic($streamId)]),
+            $this->categoryRepository([
+                $this->dynamic($streamId),
+                $this->dynamic($streamId, parentId: Uuid::randomHex()),
+            ]),
             $this->logger,
         );
 
@@ -164,8 +170,8 @@ final class CategoryWrittenEventTest extends TestCase
         );
 
         $this->runWrite([$this->updateCommand(['updated_at'])], [$translation], [
-            $this->dynamic($streamId),
-            $this->dynamic($streamId),
+            $this->dynamic($streamId, name: 'Shoes'),
+            $this->dynamic($streamId, name: 'Sneakers'),
         ]);
 
         self::assertSame(
@@ -180,13 +186,35 @@ final class CategoryWrittenEventTest extends TestCase
 
         $this->runWrite([$this->updateCommand(['parent_id'])], [], [
             $this->dynamic($streamId),
-            $this->dynamic($streamId),
+            $this->dynamic($streamId, parentId: Uuid::randomHex()),
         ]);
 
         self::assertSame(
             [[EventsWriter::DYNAMIC_CATEGORY_PRODUCT_STREAM_ENTITY_NAME, $streamId]],
             $this->writtenEvents,
         );
+    }
+
+    public function testIgnoresResubmittedUnchangedValues(): void
+    {
+        $streamId = Uuid::randomHex();
+        $translation = $this->command(
+            UpdateCommand::class,
+            ['name'],
+            CategoryTranslationDefinition::ENTITY_NAME,
+            [
+                'category_id' => Uuid::fromHexToBytes($this->categoryId),
+                'language_id' => Uuid::randomBytes(),
+            ],
+        );
+
+        $this->runWrite(
+            [$this->updateCommand(['description', 'parent_id', 'active', 'product_stream_id'])],
+            [$translation],
+            [$this->dynamic($streamId), $this->dynamic($streamId)],
+        );
+
+        self::assertSame([], $this->writtenEvents);
     }
 
     public function testQueuesBothGroupsWhenGroupIsSwitchedAndCategoryMoves(): void
@@ -209,7 +237,7 @@ final class CategoryWrittenEventTest extends TestCase
     /**
      * @param list<WriteCommand> $categoryCommands
      * @param list<WriteCommand> $translationCommands
-     * @param list<array<string, array{string, string}>> $categoriesBySearch
+     * @param list<array<string, array{string, string, string|null, string}>> $categoriesBySearch
      */
     private function runWrite(
         array $categoryCommands,
@@ -227,14 +255,16 @@ final class CategoryWrittenEventTest extends TestCase
     }
 
     /**
-     * @return array<string, array{string, string}>
+     * @return array<string, array{string, string, string|null, string}>
      */
     private function dynamic(
         string $streamId,
         string $assignmentType = CategoryDefinition::PRODUCT_ASSIGNMENT_TYPE_PRODUCT_STREAM,
+        ?string $parentId = null,
+        string $name = 'Shoes',
     ): array {
         return [
-            $this->categoryId => [$streamId, $assignmentType],
+            $this->categoryId => [$streamId, $assignmentType, $parentId, $name],
         ];
     }
 
@@ -303,7 +333,7 @@ final class CategoryWrittenEventTest extends TestCase
     }
 
     /**
-     * @param list<array<string, array{string, string}>> $categoriesBySearch
+     * @param list<array<string, array{string, string, string|null, string}>> $categoriesBySearch
      */
     private function categoryRepository(array $categoriesBySearch): EntityRepository
     {
@@ -316,13 +346,22 @@ final class CategoryWrittenEventTest extends TestCase
                 $categoriesBySearch,
             ): EntitySearchResult {
                 self::assertSame([$this->categoryId], $criteria->getIds());
+                self::assertTrue($criteria->hasAssociation('translations'));
 
                 $categories = new CategoryCollection();
-                foreach ($categoriesBySearch[$searchIndex++] as $id => [$streamId, $assignmentType]) {
+                foreach ($categoriesBySearch[$searchIndex++] as $id => [$streamId, $assignmentType, $parentId, $name]) {
+                    $translation = new CategoryTranslationEntity();
+                    $translation->setUniqueIdentifier(Uuid::randomHex());
+                    $translation->setLanguageId(Defaults::LANGUAGE_SYSTEM);
+                    $translation->setName($name);
+
                     $category = new CategoryEntity();
                     $category->setId($id);
                     $category->setProductStreamId($streamId);
                     $category->setProductAssignmentType($assignmentType);
+                    $category->setParentId($parentId);
+                    $category->setActive(true);
+                    $category->setTranslations(new CategoryTranslationCollection([$translation]));
                     $categories->add($category);
                 }
 
