@@ -35,7 +35,6 @@
                 autowire="true"
         >
             <tag name="kernel.event_subscriber" />
-            <tag name="kernel.reset" method="reset" />
         </service>
     </services>
 </container>
