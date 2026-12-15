@@ -9,6 +9,7 @@ use Nosto\Model\Analytics\AnalyticsCategoryMetadata;
 use Nosto\NostoIntegration\Enums\ProductIdentifierOptions;
 use Nosto\NostoIntegration\Model\ConfigProvider;
 use Nosto\NostoIntegration\Model\Nosto\Account;
+use Nosto\NostoIntegration\Search\ListingDiagnostics;
 use Nosto\NostoIntegration\Utils\SearchHelper;
 use Nosto\Operation\Category\AnalyticsCategoryTrackingGraphql;
 use Psr\Log\LoggerInterface;
@@ -106,7 +107,16 @@ class CategoryImpressionSender
                 $category->getId() ?? null,
             );
 
-            $tracker->impression($metadata, $productIds, $page, SearchHelper::getABTestsFromCookie($request));
+            ListingDiagnostics::measure(
+                $request,
+                'analytics',
+                fn () => $tracker->impression(
+                    $metadata,
+                    $productIds,
+                    $page,
+                    SearchHelper::getABTestsFromCookie($request),
+                ),
+            );
         } catch (\Throwable $e) {
             //@ToDo maybe send the the error to the nosto
             //Just log the error and proceed

@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Nosto\NostoIntegration\Decorator\Core\Content\Product\SalesChannel\Listing;
 
 use Nosto\NostoIntegration\Model\ConfigProvider;
+use Nosto\NostoIntegration\Search\ListingDiagnostics;
 use Nosto\NostoIntegration\Struct\CategoryImpression;
 use Nosto\NostoIntegration\Traits\SearchResultHelper;
 use Nosto\NostoIntegration\Utils\NostoCriteriaFactory;
@@ -52,6 +53,7 @@ class ProductListingRoute extends AbstractProductListingRoute
         SalesChannelContext $context,
         Criteria $criteria,
     ): ProductListingRouteResponse {
+        ListingDiagnostics::initialize($request, $this->configProvider, $context);
         $originalRequest = Request::create(
             $request->getUri(),
             $request->getMethod(),
@@ -91,6 +93,9 @@ class ProductListingRoute extends AbstractProductListingRoute
 
         // Outside the try: errors of Shopware's own listing (e.g. an unknown category) reach the caller, instead of
         // being logged as Nosto errors and loading Shopware's listing a second time.
+        $source = $fallbackRequest === $request ? 'shopware-native' : 'shopware-fallback';
+        ListingDiagnostics::recordSource($request, ListingDiagnostics::LISTING_SOURCE, $source);
+
         return $this->decorated->load($categoryId, $fallbackRequest, $fallbackContext, $fallbackCriteria);
     }
 
@@ -127,9 +132,9 @@ class ProductListingRoute extends AbstractProductListingRoute
         // The listing processors (prepare/process) and ProductListingResultEvent are run by Shopware's
         // ResolveCriteriaProductListingRoute, which wraps this decorator. Running them here as well
         // would process every listing twice.
-        $productListing = ProductListingResult::createFrom(
-            $this->fetchProductsById($criteria, $context),
-        );
+        $result = $this->fetchProductsById($criteria, $context, $request);
+        ListingDiagnostics::recordLoadedProducts($request, $result->count());
+        $productListing = ProductListingResult::createFrom($result);
 
         if (!$productListing->getElements()
             && $this->configProvider->isEnabledFallbackMechanism(
@@ -151,6 +156,8 @@ class ProductListingRoute extends AbstractProductListingRoute
             CategoryImpression::EXTENSION_NAME,
             CategoryImpression::fromListing($productListing, $category, $page),
         );
+
+        ListingDiagnostics::recordSource($request, ListingDiagnostics::LISTING_SOURCE, 'nosto');
 
         return new ProductListingRouteResponse($productListing);
     }
@@ -219,11 +226,16 @@ class ProductListingRoute extends AbstractProductListingRoute
     private function fetchProductsById(
         Criteria $criteria,
         SalesChannelContext $salesChannelContext,
+        Request $request,
     ): EntitySearchResult {
         if (empty($criteria->getIds())) {
             return $this->createEmptySearchResult($criteria, $salesChannelContext->getContext());
         }
 
-        return $this->fetchProducts($criteria, $salesChannelContext);
+        return ListingDiagnostics::measure(
+            $request,
+            'hydration',
+            fn () => $this->fetchProducts($criteria, $salesChannelContext),
+        );
     }
 }

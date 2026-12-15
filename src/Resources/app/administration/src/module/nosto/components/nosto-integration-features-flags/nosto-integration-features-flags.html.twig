@@ -708,6 +708,26 @@
             </sw-inherit-wrapper>
         {% endblock %}
 
+        {% block nosto_integration_feature_listing_diagnostics_headers %}
+            <sw-inherit-wrapper
+                :value="currentConfig['enableListingDiagnosticsHeaders']"
+                :inheritedValue="configKey === null ? null : configs['null']['enableListingDiagnosticsHeaders']"
+                @update:value="onUpdateValue('enableListingDiagnosticsHeaders', $event)"
+            >
+                <template #content="props">
+                    <sw-switch-field
+                        name="enableListingDiagnosticsHeaders"
+                        :map-inheritance="props"
+                        :label="$tc('nosto.configuration.featuresFlags.enableListingDiagnosticsHeaders.label')"
+                        :help-text="$tc('nosto.configuration.featuresFlags.enableListingDiagnosticsHeaders.helpText')"
+                        :disabled="props.isInherited"
+                        :value="props.currentValue"
+                        @update:value="onUpdateValue('enableListingDiagnosticsHeaders', $event)"
+                    />
+                </template>
+            </sw-inherit-wrapper>
+        {% endblock %}
+
         {% block nosto_integration_feature_multi_currency %}
             <sw-inherit-wrapper
                 :value="currentConfig['enableMultiCurrency']"

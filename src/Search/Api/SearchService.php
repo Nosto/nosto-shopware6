@@ -8,6 +8,7 @@ use Composer\InstalledVersions;
 use Monolog\Logger;
 use Nosto\NostoIntegration\Decorator\Storefront\Framework\Cookie\NostoCookieProvider;
 use Nosto\NostoIntegration\Model\ConfigProvider;
+use Nosto\NostoIntegration\Search\ListingDiagnostics;
 use Nosto\NostoIntegration\Search\Request\FacetResponseCache;
 use Nosto\NostoIntegration\Search\Request\Handler\AbstractRequestHandler;
 use Nosto\NostoIntegration\Search\Request\Handler\NavigationRequestHandler;
@@ -82,7 +83,20 @@ class SearchService
                 $this->disableNostoService($context->getContext());
                 return;
             }
-            $handler->fetchResults($request, $criteria, $context);
+            ListingDiagnostics::initialize($request, $this->configProvider, $context);
+            $request->attributes->set(ListingDiagnostics::FACET_REQUEST, true);
+            try {
+                $handler->fetchResults($request, $criteria, $context);
+            } finally {
+                $request->attributes->remove(ListingDiagnostics::FACET_REQUEST);
+            }
+
+            // This endpoint returns the availability facets, regardless of how the full filter list is built.
+            ListingDiagnostics::recordSource(
+                $request,
+                ListingDiagnostics::FACET_SOURCE,
+                $criteria->hasExtension('nostoAvailableFilters') ? 'nosto-api' : 'shopware-fallback',
+            );
         }
     }
 
@@ -113,6 +127,7 @@ class SearchService
         SalesChannelContext $context,
         AbstractRequestHandler $requestHandler,
     ): void {
+        ListingDiagnostics::initialize($request, $this->configProvider, $context);
         $criteria->setOffset($this->paginationService->getRequestOffset($request, $criteria->getLimit()));
 
         // Retrieve the plugin version dynamically from InstalledVersions
@@ -158,6 +173,7 @@ class SearchService
                 json_encode($filterMapping->getMap(), JSON_THROW_ON_ERROR),
             );
         } catch (Throwable $e) {
+            ListingDiagnostics::recordSource($request, ListingDiagnostics::FACET_SOURCE, 'shopware-fallback');
             /** @var NostoService $nostoService */
             $nostoService = $context->getContext()->getExtension('nostoService');
             $nostoService->disable();
