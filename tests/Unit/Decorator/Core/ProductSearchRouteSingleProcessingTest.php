@@ -81,19 +81,45 @@ final class ProductSearchRouteSingleProcessingTest extends TestCase
             'nostoSortingPriority' => -1,
             'removedSorting' => self::MERCHANDISING,
         ];
-        // The sorting is removed even when the request is sorted by it. Shopware before 6.6.x sets
-        // order=score on every search without an order.
+        // The sorting is removed even when the request is sorted by it (e.g. an old link; older Shopware versions set
+        // order=score on every search without an order). Both return Nosto's relevance order, so the kept one is
+        // selected. The listing default differs, so these fail if Shopware falls back to it.
         yield 'merchandising default sorting, sorted by score' => [
             'defaultSorting' => self::MERCHANDISING,
             'nostoSortingPriority' => null,
             'removedSorting' => self::SCORE,
             'order' => self::SCORE,
+            'listingDefaultSorting' => 'name-asc',
+            'expectedSorting' => self::MERCHANDISING,
         ];
         yield 'score default sorting, sorted by merchandising' => [
             'defaultSorting' => self::SCORE,
             'nostoSortingPriority' => null,
             'removedSorting' => self::MERCHANDISING,
             'order' => self::MERCHANDISING,
+            'listingDefaultSorting' => 'name-asc',
+            'expectedSorting' => self::SCORE,
+        ];
+        yield 'Nosto sorting has no priority, sorted by merchandising' => [
+            'defaultSorting' => 'name-asc',
+            'nostoSortingPriority' => null,
+            'removedSorting' => self::MERCHANDISING,
+            'order' => self::MERCHANDISING,
+            'expectedSorting' => self::SCORE,
+        ];
+        yield 'Nosto sorting has a priority, sorted by score' => [
+            'defaultSorting' => 'name-asc',
+            'nostoSortingPriority' => 0,
+            'removedSorting' => self::SCORE,
+            'order' => self::SCORE,
+            'expectedSorting' => self::MERCHANDISING,
+        ];
+        yield 'sorted by another sorting' => [
+            'defaultSorting' => self::MERCHANDISING,
+            'nostoSortingPriority' => null,
+            'removedSorting' => self::SCORE,
+            'order' => 'name-asc',
+            'expectedSorting' => 'name-asc',
         ];
         // Without a search default the route uses the listing default
         yield 'no search default, merchandising listing default' => [
@@ -111,6 +137,7 @@ final class ProductSearchRouteSingleProcessingTest extends TestCase
         string $removedSorting,
         ?string $order = null,
         ?string $listingDefaultSorting = null,
+        ?string $expectedSorting = null,
     ): void {
         $run = $this->runSearch(
             nostoHandles: true,
@@ -135,6 +162,9 @@ final class ProductSearchRouteSingleProcessingTest extends TestCase
         self::assertSame([], $run['errors']);
         self::assertSame(1, $run['impressions'], 'the search impression must be sent once');
         self::assertSame(2, $result->getPage());
+        if ($expectedSorting !== null) {
+            self::assertSame($expectedSorting, $result->getSorting());
+        }
     }
 
     /**
