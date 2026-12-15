@@ -198,16 +198,24 @@ abstract class AbstractRequestHandler
         if ($reportHits) {
             $request->attributes->remove(ListingDiagnostics::PRODUCT_COUNTS);
         }
-        $nostoResponse = ListingDiagnostics::measure(
-            $request,
-            $isFacetRequest ? 'facet' : $stage,
-            fn () => $isFacetsOnly && $this->facetResponseCache
-                ? $this->facetResponseCache->fetch($searchOperation, $request)
-                : $searchOperation->executeSw(),
-        );
+        try {
+            $nostoResponse = ListingDiagnostics::measure(
+                $request,
+                $isFacetRequest ? 'facet' : $stage,
+                fn () => $isFacetsOnly && $this->facetResponseCache
+                    ? $this->facetResponseCache->fetch($searchOperation, $request)
+                    : $searchOperation->executeSw(),
+            );
+        } catch (\Throwable $e) {
+            if (!$isFacetRequest) {
+                ListingDiagnostics::recordListingOutcome($request, 'nosto-error');
+            }
+
+            throw $e;
+        }
 
         if ($reportHits) {
-            ListingDiagnostics::recordProductHits($request, $nostoResponse[1]);
+            ListingDiagnostics::recordProductHits($request, $nostoResponse[1], isListingResponse: !$isFacetRequest);
         }
 
         if (empty($searchOperation->getVariables()['filter'])) {

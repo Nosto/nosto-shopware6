@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace Nosto\NostoIntegration;
 
 use Composer\Autoload\ClassLoader;
-use Nosto\NostoIntegration\Profiling\TwigTimingCompilerPass;
 use Nosto\Request\Http\HttpRequest;
 use Nosto\Scheduler\NostoScheduler;
 use ReflectionClass;
@@ -208,7 +207,6 @@ class NostoIntegration extends Plugin
     public function build(ContainerBuilder $container): void
     {
         parent::build($container);
-        $container->addCompilerPass(new TwigTimingCompilerPass());
 
         $locator = new FileLocator('Resources/config');
 

@@ -15,6 +15,8 @@ final class ListingDiagnostics
 {
     public const LISTING_SOURCE = '_nostoListingSource';
 
+    public const LISTING_OUTCOME = '_nostoListingOutcome';
+
     public const FACET_REQUEST = '_nostoFacetRequest';
 
     public const FACET_SOURCE = '_nostoFacetSource';
@@ -59,11 +61,19 @@ final class ListingDiagnostics
         }
     }
 
+    public static function recordListingOutcome(Request $request, string $outcome): void
+    {
+        if (self::isEnabled($request)) {
+            $request->attributes->set(self::LISTING_OUTCOME, $outcome);
+        }
+    }
+
     public static function hasMeasurements(Request $request): bool
     {
         return self::isEnabled($request)
             && ($request->attributes->has(self::INTERVALS)
                 || $request->attributes->has(self::LISTING_SOURCE)
+                || $request->attributes->has(self::LISTING_OUTCOME)
                 || $request->attributes->has(self::FACET_SOURCE));
     }
 
@@ -81,48 +91,19 @@ final class ListingDiagnostics
     /**
      * @return array<string, float>
      */
-    public static function requestTimings(Request $request, int $finishedAt, ?float $serverTimeMs): array
+    public static function requestTimings(Request $request): array
     {
         $intervals = $request->attributes->get(self::INTERVALS, []);
-        $listing = $intervals['listing'] ?? [];
-        $phases = [];
-
-        if ($listing !== []) {
-            if ($serverTimeMs !== null) {
-                $requestStart = $finishedAt - (int) round($serverTimeMs * 1_000_000);
-                $firstListing = min(array_column($listing, 0));
-                if ($requestStart <= $firstListing) {
-                    $phases['pre-listing'] = [[$requestStart, $firstListing]];
-                }
-            }
-
-            $phases['listing'] = $listing;
-        }
-
-        if (!empty($intervals['twig'])) {
-            $phases['post-twig'] = [[max(array_column($intervals['twig'], 1)), $finishedAt]];
-        }
-
-        // Measure the additional coverage of each phase so nested operations never count twice.
         $covered = [];
         $coveredNs = 0;
         $timings = [];
-        // Attribute overlap to specific operations before the broader request phases.
-        foreach (['facet', 'search', 'cm', 'hydration', 'twig', 'pre-listing', 'listing', 'post-twig'] as $stage) {
-            $phaseIntervals = $phases[$stage] ?? $intervals[$stage] ?? [];
-            if ($phaseIntervals === []) {
-                continue;
-            }
+        foreach ($intervals as $stage => $phaseIntervals) {
             $covered = array_merge($covered, $phaseIntervals);
             $totalNs = self::coveredNanoseconds($covered);
             if ($totalNs > $coveredNs || self::coveredNanoseconds($phaseIntervals) === 0) {
                 $timings[$stage] = ($totalNs - $coveredNs) / 1_000_000.0;
             }
             $coveredNs = $totalNs;
-        }
-
-        if ($serverTimeMs !== null) {
-            $timings['unmeasured'] = max(0.0, $serverTimeMs - $coveredNs / 1_000_000);
         }
 
         return $timings;
@@ -144,8 +125,11 @@ final class ListingDiagnostics
         return $covered;
     }
 
-    public static function recordProductHits(Request $request, SearchResult $response): void
-    {
+    public static function recordProductHits(
+        Request $request,
+        SearchResult $response,
+        bool $isListingResponse = false,
+    ): void {
         if (!self::isEnabled($request)) {
             return;
         }
@@ -166,10 +150,15 @@ final class ListingDiagnostics
             }
         }
 
+        $hitCount = count($hits);
         $request->attributes->set(self::PRODUCT_COUNTS, [
-            'hit_count' => count($hits),
+            'hit_count' => $hitCount,
             'hits_with_product_id' => $hitsWithProductId,
         ]);
+
+        if ($isListingResponse) {
+            self::recordListingOutcome($request, $hitCount === 0 ? 'nosto-empty' : 'nosto-success');
+        }
     }
 
     public static function recordLoadedProducts(Request $request, int $count): void
