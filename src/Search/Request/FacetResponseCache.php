@@ -5,10 +5,12 @@ declare(strict_types=1);
 namespace Nosto\NostoIntegration\Search\Request;
 
 use Monolog\Logger;
+use Nosto\NostoIntegration\Search\ListingDiagnostics;
 use Nosto\Operation\Search\SearchOperation;
 use Nosto\Result\Graphql\Search\SearchResult;
 use Psr\Cache\CacheItemInterface;
 use Psr\Cache\CacheItemPoolInterface;
+use Symfony\Component\HttpFoundation\Request;
 use Throwable;
 
 /**
@@ -39,7 +41,7 @@ class FacetResponseCache
     /**
      * @return array{0: string, 1: SearchResult} same shape as SearchOperation::executeSw()
      */
-    public function fetch(SearchOperation $searchOperation): array
+    public function fetch(SearchOperation $searchOperation, ?Request $request = null): array
     {
         $variables = $searchOperation->getVariables();
         if (!$this->isCacheable($variables)) {
@@ -55,6 +57,8 @@ class FacetResponseCache
         }
 
         if ($item->isHit() && is_string($raw = $item->get()) && $result = $this->toSearchResult($raw)) {
+            ListingDiagnostics::recordSource($request, ListingDiagnostics::FACET_SOURCE, 'nosto-cache');
+
             return [$raw, $result];
         }
 

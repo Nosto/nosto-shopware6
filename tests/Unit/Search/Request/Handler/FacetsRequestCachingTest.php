@@ -7,6 +7,7 @@ namespace Nosto\NostoIntegration\Tests\Unit\Search\Request\Handler;
 use Monolog\Logger;
 use Nosto\Model\Signup\Account;
 use Nosto\NostoIntegration\Model\ConfigProvider;
+use Nosto\NostoIntegration\Search\ListingDiagnostics;
 use Nosto\NostoIntegration\Search\Request\FacetResponseCache;
 use Nosto\NostoIntegration\Search\Request\Handler\AbstractRequestHandler;
 use Nosto\NostoIntegration\Search\Request\Handler\SortingHandlerService;
@@ -15,6 +16,7 @@ use Nosto\Operation\Search\SearchOperation;
 use Nosto\Result\Graphql\Search\SearchResult;
 use PHPUnit\Framework\MockObject\MockObject;
 use PHPUnit\Framework\TestCase;
+use RuntimeException;
 use Shopware\Core\Framework\DataAbstractionLayer\Search\Criteria;
 use Shopware\Core\System\SalesChannel\SalesChannelContext;
 use Symfony\Component\Cache\Adapter\ArrayAdapter;
@@ -56,7 +58,7 @@ final class FacetsRequestCachingTest extends TestCase
         };
     }
 
-    private function operation(int $expectedCalls): SearchOperation&MockObject
+    private function operation(int $expectedCalls, string $rawResponse = self::RAW_RESPONSE): SearchOperation&MockObject
     {
         $operation = $this->createMock(SearchOperation::class);
         $operation->method('getQuery')->willReturn('query { search { products { total } } }');
@@ -74,16 +76,20 @@ final class FacetsRequestCachingTest extends TestCase
             ]],
         ]);
         $operation->expects(self::exactly($expectedCalls))->method('executeSw')->willReturn([
-            self::RAW_RESPONSE,
-            new SearchResult(json_decode(self::RAW_RESPONSE)->data->search),
+            $rawResponse,
+            new SearchResult(json_decode($rawResponse)->data->search),
         ]);
 
         return $operation;
     }
 
-    private function send(?int $limit): Request
+    private function send(?int $limit, bool $enabled = true): Request
     {
         $request = new Request();
+        if ($enabled) {
+            $this->enableDiagnostics($request);
+        }
+
         $this->handler->sendRequest(
             $request,
             new Criteria(),
@@ -98,8 +104,75 @@ final class FacetsRequestCachingTest extends TestCase
     {
         $this->handler->operation = $this->operation(2);
 
+        $first = $this->send(null);
         $this->send(null);
-        $this->send(null);
+
+        self::assertArrayHasKey('search', ListingDiagnostics::requestTimings($first));
+        self::assertSame([
+            'hit_count' => 1,
+            'hits_with_product_id' => 0,
+        ], $first->attributes->get(ListingDiagnostics::PRODUCT_COUNTS));
+        self::assertFalse($first->attributes->has(ListingDiagnostics::FACET_SOURCE));
+        self::assertSame('nosto-success', $first->attributes->get(ListingDiagnostics::LISTING_OUTCOME));
+    }
+
+    public function testFilterEndpointReportsHitsFromEachLiveResponse(): void
+    {
+        $request = new Request();
+        $this->enableDiagnostics($request);
+        $request->attributes->set(ListingDiagnostics::FACET_REQUEST, true);
+        $context = $this->createMock(SalesChannelContext::class);
+
+        $this->handler->operation = $this->operation(
+            1,
+            '{"data":{"search":{"products":{"hits":[{"customFields":[{"key":"productid","value":"demo-id"}]},{}]}}}}',
+        );
+        $this->handler->sendRequest($request, new Criteria(), $context);
+
+        self::assertArrayHasKey('facet', ListingDiagnostics::requestTimings($request));
+        self::assertFalse($request->attributes->has(ListingDiagnostics::LISTING_OUTCOME));
+        self::assertSame([
+            'hit_count' => 2,
+            'hits_with_product_id' => 1,
+        ], $request->attributes->get(ListingDiagnostics::PRODUCT_COUNTS));
+
+        $this->handler->operation = $this->operation(1, '{"data":{"search":{"products":{"hits":[]}}}}');
+        $this->handler->sendRequest($request, new Criteria(), $context);
+
+        self::assertSame([
+            'hit_count' => 0,
+            'hits_with_product_id' => 0,
+        ], $request->attributes->get(ListingDiagnostics::PRODUCT_COUNTS));
+    }
+
+    public function testFailedResultsCallReportsNostoError(): void
+    {
+        $request = new Request();
+        $this->enableDiagnostics($request);
+        $operation = $this->createMock(SearchOperation::class);
+        $operation->expects(self::once())->method('executeSw')->willThrowException(
+            new RuntimeException('Request failed'),
+        );
+        $this->handler->operation = $operation;
+
+        $this->handler->fetchResults($request, new Criteria(), $this->createMock(SalesChannelContext::class));
+        self::assertFalse($request->attributes->has(ListingDiagnostics::LISTING_SOURCE));
+        self::assertSame('nosto-error', $request->attributes->get(ListingDiagnostics::LISTING_OUTCOME));
+        self::assertArrayHasKey('search', ListingDiagnostics::requestTimings($request));
+        self::assertFalse($request->attributes->has(ListingDiagnostics::PRODUCT_COUNTS));
+    }
+
+    public function testDisablingDiagnosticsDoesNotChangeFacetCache(): void
+    {
+        $this->handler->operation = $this->operation(1);
+
+        $this->send(AbstractRequestHandler::FACETS_ONLY_LIMIT, enabled: false);
+        $request = $this->send(AbstractRequestHandler::FACETS_ONLY_LIMIT, enabled: false);
+
+        self::assertFalse(ListingDiagnostics::hasMeasurements($request));
+        self::assertSame([], ListingDiagnostics::requestTimings($request));
+        self::assertFalse($request->attributes->has(ListingDiagnostics::FACET_SOURCE));
+        self::assertTrue($request->attributes->get('isInitialSearch'));
     }
 
     public function testHandlerWithoutCacheStillCallsNosto(): void
@@ -133,8 +206,14 @@ final class FacetsRequestCachingTest extends TestCase
     {
         $this->handler->operation = $this->operation(1);
 
-        $this->send(AbstractRequestHandler::FACETS_ONLY_LIMIT);
+        $first = $this->send(AbstractRequestHandler::FACETS_ONLY_LIMIT);
         $request = $this->send(AbstractRequestHandler::FACETS_ONLY_LIMIT);
+
+        self::assertSame('nosto-api', $first->attributes->get(ListingDiagnostics::FACET_SOURCE));
+        self::assertSame('nosto-cache', $request->attributes->get(ListingDiagnostics::FACET_SOURCE));
+        self::assertArrayHasKey('facet', ListingDiagnostics::requestTimings($request));
+        self::assertFalse($request->attributes->has(ListingDiagnostics::LISTING_OUTCOME));
+        self::assertFalse($request->attributes->has(ListingDiagnostics::PRODUCT_COUNTS));
 
         // A cache hit must keep the same side effects as a live Nosto response.
         self::assertTrue($request->attributes->get('isInitialSearch'));
@@ -166,5 +245,12 @@ final class FacetsRequestCachingTest extends TestCase
 
         // Facets do not depend on the page, so every page shares one cached facet response.
         self::assertSame($expectedFrom, $operation->getVariables()['from']);
+    }
+
+    private function enableDiagnostics(Request $request): void
+    {
+        $configProvider = $this->createMock(ConfigProvider::class);
+        $configProvider->method('isEnabledListingDiagnosticsHeaders')->willReturn(true);
+        ListingDiagnostics::initialize($request, $configProvider, $this->createMock(SalesChannelContext::class));
     }
 }
