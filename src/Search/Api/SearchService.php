@@ -15,6 +15,8 @@ use Nosto\NostoIntegration\Search\Request\Handler\NavigationRequestHandler;
 use Nosto\NostoIntegration\Search\Request\Handler\SearchRequestHandler;
 use Nosto\NostoIntegration\Search\Request\Handler\SortingHandlerService;
 use Nosto\NostoIntegration\Service\FilterPayloadService;
+use Nosto\NostoIntegration\Struct\FiltersExtension;
+use Nosto\NostoIntegration\Struct\IdToFieldMapping;
 use Nosto\NostoIntegration\Struct\NostoService;
 use Nosto\NostoIntegration\Utils\SearchHelper;
 use Shopware\Core\Framework\Context;
@@ -206,7 +208,7 @@ class SearchService
     private function restoreStoredFilters(
         Request $request,
         SalesChannelContext $context,
-    ): ?\Nosto\NostoIntegration\Struct\FiltersExtension {
+    ): ?FiltersExtension {
         $payload = $this->filterPayloadService->resolveInitialFilterPayload($request, $context);
         if (!$payload) {
             return null;
@@ -224,10 +226,10 @@ class SearchService
     }
 
     private function createFilterMapping(
-        \Nosto\NostoIntegration\Struct\FiltersExtension $filters,
-        ?\Nosto\NostoIntegration\Struct\FiltersExtension $additionalFilters = null,
-    ): \Nosto\NostoIntegration\Struct\IdToFieldMapping {
-        $mapping = new \Nosto\NostoIntegration\Struct\IdToFieldMapping();
+        FiltersExtension $filters,
+        ?FiltersExtension $additionalFilters = null,
+    ): IdToFieldMapping {
+        $mapping = new IdToFieldMapping();
         $filterExtensions = [$filters];
         if ($additionalFilters) {
             $filterExtensions[] = $additionalFilters;
