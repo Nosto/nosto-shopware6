@@ -293,7 +293,6 @@
             <tag name="kernel.event_subscriber"/>
 
             <argument key="$categoryRepository" type="service" id="category.repository"/>
-            <argument key="$logger" type="service" id="monolog.logger.nosto_integration"/>
         </service>
 
         <service id="Nosto\NostoIntegration\EventListener\ProductWrittenDeletedEvent">
