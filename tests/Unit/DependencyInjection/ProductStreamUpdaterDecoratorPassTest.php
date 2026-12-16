@@ -6,6 +6,7 @@ namespace Nosto\NostoIntegration\Tests\Unit\DependencyInjection;
 
 use Nosto\NostoIntegration\Decorator\Core\Content\Product\DataAbstractionLayer\ProductStreamUpdater;
 use Nosto\NostoIntegration\DependencyInjection\ProductStreamUpdaterDecoratorPass;
+use Nosto\NostoIntegration\EventListener\ProductStreamIndexerEvent;
 use PHPUnit\Framework\TestCase;
 use Shopware\Core\Content\Product\DataAbstractionLayer\AbstractProductStreamUpdater;
 use Shopware\Core\Content\Product\DataAbstractionLayer\ProductStreamUpdater as CoreProductStreamUpdater;
@@ -21,6 +22,7 @@ final class ProductStreamUpdaterDecoratorPassTest extends TestCase
         (new ProductStreamUpdaterDecoratorPass(IndexerWithAbstractUpdater::class))->process($container);
 
         self::assertTrue($container->hasDefinition(ProductStreamUpdater::class));
+        self::assertFalse($container->hasDefinition(ProductStreamIndexerEvent::class));
     }
 
     public function testRemovesDecoratorWhenIndexerRequiresCoreUpdater(): void
@@ -30,12 +32,14 @@ final class ProductStreamUpdaterDecoratorPassTest extends TestCase
         (new ProductStreamUpdaterDecoratorPass(IndexerWithCoreUpdater::class))->process($container);
 
         self::assertFalse($container->hasDefinition(ProductStreamUpdater::class));
+        self::assertTrue($container->hasDefinition(ProductStreamIndexerEvent::class));
     }
 
     private function container(): ContainerBuilder
     {
         $container = new ContainerBuilder();
         $container->setDefinition(ProductStreamUpdater::class, new Definition(ProductStreamUpdater::class));
+        $container->setDefinition(ProductStreamIndexerEvent::class, new Definition(ProductStreamIndexerEvent::class));
 
         return $container;
     }

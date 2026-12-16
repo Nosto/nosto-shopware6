@@ -6,17 +6,20 @@ namespace Nosto\NostoIntegration\EventListener;
 
 use Nosto\NostoIntegration\Async\EventsWriter;
 use Nosto\NostoIntegration\Service\ProductStreamSnapshotStore;
+use Psr\Log\LoggerInterface;
 use Shopware\Core\Content\ProductStream\Event\ProductStreamIndexerEvent as ShopwareProductStreamIndexerEvent;
 use Shopware\Core\Content\ProductStream\ProductStreamDefinition;
 use Shopware\Core\Framework\DataAbstractionLayer\Event\EntityWriteEvent;
 use Shopware\Core\Framework\Uuid\Uuid;
 use Symfony\Component\EventDispatcher\EventSubscriberInterface;
+use Throwable;
 
 class ProductStreamIndexerEvent implements EventSubscriberInterface
 {
     public function __construct(
         private readonly EventsWriter $eventsWriter,
         private readonly ProductStreamSnapshotStore $productStreamSnapshotStore,
+        private readonly LoggerInterface $logger,
     ) {
     }
 
@@ -45,17 +48,35 @@ class ProductStreamIndexerEvent implements EventSubscriberInterface
             return;
         }
 
-        $this->productStreamSnapshotStore->snapshot($productStreamIds);
+        try {
+            $this->productStreamSnapshotStore->snapshot($productStreamIds);
+        } catch (Throwable $e) {
+            $this->logException($e);
+        }
     }
 
     public function onProductStreamIndexed(ShopwareProductStreamIndexerEvent $event): void
     {
         foreach ($event->getIds() as $productStreamId) {
-            $this->eventsWriter->writeEvent(
-                EventsWriter::DYNAMIC_CATEGORY_PRODUCT_STREAM_ENTITY_NAME,
-                $productStreamId,
-                $event->getContext(),
-            );
+            try {
+                $this->eventsWriter->writeEvent(
+                    EventsWriter::DYNAMIC_CATEGORY_PRODUCT_STREAM_ENTITY_NAME,
+                    $productStreamId,
+                    $event->getContext(),
+                );
+            } catch (Throwable $e) {
+                $this->logException($e);
+            }
         }
+    }
+
+    private function logException(Throwable $e): void
+    {
+        $this->logger->error(
+            'Nosto: could not queue products of a changed dynamic product group.',
+            [
+                'error' => $e->getMessage(),
+            ],
+        );
     }
 }

@@ -139,6 +139,52 @@ final class AffectedCategoryProductsSyncHandlerTest extends TestCase
         ], $scheduled[0]->getProductIds());
     }
 
+    public function testCountsScheduledChildrenWhenLaterSchedulingFails(): void
+    {
+        $context = Context::createDefaultContext();
+        $productId = Uuid::randomHex();
+        $message = new AffectedCategoryProductsSyncMessage(
+            Uuid::randomHex(),
+            Uuid::randomHex(),
+            AffectedCategoryProductsSyncMessage::SOURCE_PRODUCT_STREAM,
+            Uuid::randomHex(),
+            null,
+            null,
+            $context,
+        );
+        $repository = $this->createMock(EntityRepository::class);
+        $repository->method('searchIds')->willReturn(new IdSearchResult(1, [
+            $productId => [
+                'primaryKey' => $productId,
+                'data' => ['autoIncrement' => 10],
+            ],
+        ], new Criteria(), $context));
+        $productHelper = $this->createMock(ProductHelper::class);
+        $productHelper->method('loadOrderNumberMapping')->willReturn([$productId => 'SW-1']);
+        $stateUpdater = $this->createMock(JobGenerationStateUpdater::class);
+        $stateUpdater->expects(self::once())
+            ->method('addExpectedChildCount')
+            ->with($message->getParentJobId(), 1);
+        $scheduled = [];
+        $firstAccount = $this->account('first-channel', 'first-language');
+        $secondAccount = $this->account('second-channel', 'second-language');
+
+        $this->expectException(\RuntimeException::class);
+        $this->handler(
+            $repository,
+            $productHelper,
+            $scheduled,
+            2,
+            $stateUpdater,
+            [$firstAccount, $secondAccount],
+            static function (int $attempt): void {
+                if ($attempt === 2) {
+                    throw new \RuntimeException('queue down');
+                }
+            },
+        )->execute($message);
+    }
+
     /**
      * @param list<object> $scheduled
      */
@@ -147,17 +193,21 @@ final class AffectedCategoryProductsSyncHandlerTest extends TestCase
         ProductHelper $productHelper,
         array &$scheduled,
         int $batchSize,
+        ?JobGenerationStateUpdater $stateUpdater = null,
+        ?array $accounts = null,
+        ?callable $onSchedule = null,
     ): AffectedCategoryProductsSyncHandler {
-        $account = $this->createMock(Account::class);
-        $account->method('getChannelId')->willReturn('channel-id');
-        $account->method('getLanguageId')->willReturn('language-id');
+        $account = $this->account('channel-id', 'language-id');
         $accountProvider = $this->createMock(AccountProvider::class);
-        $accountProvider->method('all')->willReturn([$account]);
+        $accountProvider->method('all')->willReturn($accounts ?? [$account]);
         $configProvider = $this->createMock(ConfigProvider::class);
         $configProvider->method('getBatchSize')->willReturn($batchSize);
         $jobScheduler = $this->createMock(JobScheduler::class);
         $jobScheduler->method('schedule')->willReturnCallback(
-            static function (object $message) use (&$scheduled): void {
+            static function (object $message) use (&$scheduled, $onSchedule): void {
+                if ($onSchedule !== null) {
+                    $onSchedule(count($scheduled) + 1);
+                }
                 $scheduled[] = $message;
             },
         );
@@ -165,11 +215,20 @@ final class AffectedCategoryProductsSyncHandlerTest extends TestCase
         return new AffectedCategoryProductsSyncHandler(
             $productRepository,
             $jobScheduler,
-            $this->createMock(JobGenerationStateUpdater::class),
+            $stateUpdater ?? $this->createMock(JobGenerationStateUpdater::class),
             $this->createMock(ProductStreamSnapshotStore::class),
             $configProvider,
             $accountProvider,
             $productHelper,
         );
+    }
+
+    private function account(string $channelId, string $languageId): Account
+    {
+        $account = $this->createMock(Account::class);
+        $account->method('getChannelId')->willReturn($channelId);
+        $account->method('getLanguageId')->willReturn($languageId);
+
+        return $account;
     }
 }

@@ -54,65 +54,69 @@ class AffectedCategoryProductsSyncHandler implements JobHandlerInterface
 
         $batchSize = $this->configProvider->getBatchSize();
         $batchSize = $batchSize < 1 ? self::DEFAULT_BATCH_SIZE : $batchSize;
-        [$productIds, $lastAutoIncrement] = $this->findProductIds($message, $batchSize, $context);
         $childCount = 0;
 
-        if ($productIds !== []) {
-            $productNumberMapping = $this->productHelper->loadOrderNumberMapping($productIds, $context);
-            foreach ($accounts as $account) {
-                if ($productNumberMapping === []) {
-                    break;
+        try {
+            [$productIds, $lastAutoIncrement] = $this->findProductIds($message, $batchSize, $context);
+
+            if ($productIds !== []) {
+                $productNumberMapping = $this->productHelper->loadOrderNumberMapping($productIds, $context);
+                foreach ($accounts as $account) {
+                    if ($productNumberMapping === []) {
+                        break;
+                    }
+
+                    $this->jobScheduler->schedule(new ProductSyncMessage(
+                        Uuid::randomHex(),
+                        $message->getParentJobId(),
+                        $productNumberMapping,
+                        $context,
+                        null,
+                        $account->getChannelId(),
+                        $account->getLanguageId(),
+                    ));
+                    ++$childCount;
                 }
 
-                $this->jobScheduler->schedule(new ProductSyncMessage(
-                    Uuid::randomHex(),
-                    $message->getParentJobId(),
-                    $productNumberMapping,
-                    $context,
-                    null,
-                    $account->getChannelId(),
-                    $account->getLanguageId(),
-                ));
-                ++$childCount;
+                $result->addMessage(new InfoMessage(sprintf(
+                    'Job with payload of %s affected products has been scheduled for %s accounts.',
+                    count($productNumberMapping),
+                    count($accounts),
+                )));
             }
 
-            $result->addMessage(new InfoMessage(sprintf(
-                'Job with payload of %s affected products has been scheduled for %s accounts.',
-                count($productNumberMapping),
-                count($accounts),
-            )));
-        }
+            if (count($productIds) === $batchSize) {
+                $lastProductId = false;
+                if ($message->getSourceType() === AffectedCategoryProductsSyncMessage::SOURCE_PRODUCT_STREAM_SNAPSHOT) {
+                    $lastProductId = end($productIds);
+                    $lastAutoIncrement = null;
+                }
 
-        if (count($productIds) === $batchSize) {
-            $lastProductId = false;
-            if ($message->getSourceType() === AffectedCategoryProductsSyncMessage::SOURCE_PRODUCT_STREAM_SNAPSHOT) {
-                $lastProductId = end($productIds);
-                $lastAutoIncrement = null;
+                if ($lastAutoIncrement !== null || $lastProductId !== false) {
+                    $this->jobScheduler->schedule(new AffectedCategoryProductsSyncMessage(
+                        Uuid::randomHex(),
+                        $message->getParentJobId(),
+                        $message->getSourceType(),
+                        $message->getSourceId(),
+                        is_int($lastAutoIncrement) || ctype_digit((string) $lastAutoIncrement)
+                            ? (int) $lastAutoIncrement
+                            : null,
+                        is_string($lastProductId) ? $lastProductId : null,
+                        $context,
+                    ));
+                    ++$childCount;
+                }
             }
 
-            if ($lastAutoIncrement !== null || $lastProductId !== false) {
-                $this->jobScheduler->schedule(new AffectedCategoryProductsSyncMessage(
-                    Uuid::randomHex(),
-                    $message->getParentJobId(),
-                    $message->getSourceType(),
-                    $message->getSourceId(),
-                    is_int($lastAutoIncrement) || ctype_digit((string) $lastAutoIncrement)
-                        ? (int) $lastAutoIncrement
-                        : null,
-                    is_string($lastProductId) ? $lastProductId : null,
-                    $context,
-                ));
-                ++$childCount;
+            if ($message->getSourceType() === AffectedCategoryProductsSyncMessage::SOURCE_PRODUCT_STREAM_SNAPSHOT
+                && count($productIds) < $batchSize) {
+                $this->deleteSnapshot($message);
             }
-        }
 
-        $this->jobGenerationStateUpdater->addExpectedChildCount($message->getParentJobId(), $childCount);
-        if ($message->getSourceType() === AffectedCategoryProductsSyncMessage::SOURCE_PRODUCT_STREAM_SNAPSHOT
-            && count($productIds) < $batchSize) {
-            $this->deleteSnapshot($message);
+            return $result;
+        } finally {
+            $this->jobGenerationStateUpdater->addExpectedChildCount($message->getParentJobId(), $childCount);
         }
-
-        return $result;
     }
 
     private function createCriteria(AffectedCategoryProductsSyncMessage $message, int $batchSize): Criteria
