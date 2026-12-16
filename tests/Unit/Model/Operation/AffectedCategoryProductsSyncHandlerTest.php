@@ -156,11 +156,15 @@ final class AffectedCategoryProductsSyncHandlerTest extends TestCase
         $repository->method('searchIds')->willReturn(new IdSearchResult(1, [
             $productId => [
                 'primaryKey' => $productId,
-                'data' => ['autoIncrement' => 10],
+                'data' => [
+                    'autoIncrement' => 10,
+                ],
             ],
         ], new Criteria(), $context));
         $productHelper = $this->createMock(ProductHelper::class);
-        $productHelper->method('loadOrderNumberMapping')->willReturn([$productId => 'SW-1']);
+        $productHelper->method('loadOrderNumberMapping')->willReturn([
+            $productId => 'SW-1',
+        ]);
         $stateUpdater = $this->createMock(JobGenerationStateUpdater::class);
         $stateUpdater->expects(self::once())
             ->method('addExpectedChildCount')
