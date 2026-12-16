@@ -153,7 +153,7 @@ class SearchService
             $response = $requestHandler->sendRequest($request, $criteria, $context, self::FILTER_REQUEST_LIMIT);
             $availableFilters = $requestHandler->parseFiltersFromResponse($response);
             $filters = $this->restoreStoredFilters($request, $context) ?? $availableFilters;
-            $filterMapping = $this->createFilterMapping($filters);
+            $filterMapping = $this->createFilterMapping($filters, $availableFilters);
 
             $criteria->addExtension('nostoFilters', $filters);
             $criteria->addExtension('nostoFilterMapping', $filterMapping);
@@ -224,10 +224,18 @@ class SearchService
 
     private function createFilterMapping(
         \Nosto\NostoIntegration\Struct\FiltersExtension $filters,
+        ?\Nosto\NostoIntegration\Struct\FiltersExtension $additionalFilters = null,
     ): \Nosto\NostoIntegration\Struct\IdToFieldMapping {
         $mapping = new \Nosto\NostoIntegration\Struct\IdToFieldMapping();
-        foreach ($filters->getFilters() as $filter) {
-            $mapping->addMapping($filter->getId(), $filter->getField());
+        $filterExtensions = [$filters];
+        if ($additionalFilters) {
+            $filterExtensions[] = $additionalFilters;
+        }
+
+        foreach ($filterExtensions as $filterExtension) {
+            foreach ($filterExtension->getFilters() as $filter) {
+                $mapping->addMapping($filter->getId(), $filter->getField());
+            }
         }
 
         return $mapping;

@@ -147,8 +147,11 @@ final class SearchServiceTest extends TestCase
 
         $allFilters = $criteria->getExtension('nostoFilters');
         $availableFilters = $criteria->getExtension('nostoAvailableFilters');
+        $filterMapping = $criteria->getExtension('nostoFilterMapping');
         self::assertNotNull($allFilters->getFilter('brand'));
         self::assertNotNull($availableFilters->getFilter('price'));
+        self::assertSame('brand', $filterMapping->getMapping('brand'));
+        self::assertSame('price', $filterMapping->getMapping('price'));
     }
 
     public function testStoredRatingFacetUsesTheLiveRatingFilterParser(): void
