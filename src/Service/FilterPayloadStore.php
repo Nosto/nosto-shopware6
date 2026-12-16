@@ -72,7 +72,9 @@ class FilterPayloadStore
             );
             if ($maxAgeSeconds !== null) {
                 $criteria->addFilter(new RangeFilter('createdAt', [
-                    RangeFilter::GTE => $this->formatDateTime($this->now()->modify(sprintf('-%d seconds', $maxAgeSeconds))),
+                    RangeFilter::GTE => $this->formatDateTime(
+                        $this->now()->modify(sprintf('-%d seconds', $maxAgeSeconds)),
+                    ),
                 ]));
             }
             $criteria->setLimit(1);

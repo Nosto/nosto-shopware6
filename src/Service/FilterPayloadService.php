@@ -91,6 +91,16 @@ class FilterPayloadService
         ];
     }
 
+    private function getInitialFilterContext(Request $request, SalesChannelContext $context): string
+    {
+        $initialFilterContext = $request->attributes->get(self::INITIAL_FILTER_CONTEXT_ATTRIBUTE);
+        if (is_string($initialFilterContext)) {
+            return $initialFilterContext;
+        }
+
+        return $this->hashInitialFilterContext($this->getInitialFilterContextData($request, $context));
+    }
+
     /**
      * @param array<string, mixed> $contextData
      */
