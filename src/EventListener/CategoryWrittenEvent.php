@@ -15,6 +15,7 @@ use Shopware\Core\Framework\DataAbstractionLayer\Event\EntityWrittenEvent;
 use Shopware\Core\Framework\DataAbstractionLayer\Search\Criteria;
 use Shopware\Core\Framework\DataAbstractionLayer\Search\Filter\ContainsFilter;
 use Shopware\Core\Framework\DataAbstractionLayer\Write\Command\WriteCommand;
+use Shopware\Core\Framework\Uuid\Uuid;
 use Symfony\Component\EventDispatcher\EventSubscriberInterface;
 
 class CategoryWrittenEvent implements EventSubscriberInterface
@@ -159,9 +160,9 @@ class CategoryWrittenEvent implements EventSubscriberInterface
                 continue;
             }
 
-            $categoryId = $command->getDecodedPrimaryKey()['id'] ?? null;
-            if (is_string($categoryId)) {
-                $categoryIds[$categoryId] = true;
+            $categoryId = $command->getPrimaryKey()['id'] ?? null;
+            if (is_string($categoryId) && strlen($categoryId) === 16) {
+                $categoryIds[Uuid::fromBytesToHex($categoryId)] = true;
             }
         }
 

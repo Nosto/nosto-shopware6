@@ -129,8 +129,8 @@ final class CategoryWrittenEventTest extends TestCase
         $command->method('hasField')->willReturnCallback(
             static fn (string $field): bool => $field === 'parent_id',
         );
-        $command->method('getDecodedPrimaryKey')->willReturn([
-            'id' => $categoryId,
+        $command->method('getPrimaryKey')->willReturn([
+            'id' => Uuid::fromHexToBytes($categoryId),
         ]);
         $event->method('getCommandsForEntity')
             ->with(CategoryDefinition::ENTITY_NAME)
@@ -196,8 +196,8 @@ final class CategoryWrittenEventTest extends TestCase
         $command->method('hasField')->willReturnCallback(
             static fn (string $field): bool => $field === 'product_assignment_type',
         );
-        $command->method('getDecodedPrimaryKey')->willReturn([
-            'id' => $categoryId,
+        $command->method('getPrimaryKey')->willReturn([
+            'id' => Uuid::fromHexToBytes($categoryId),
         ]);
         $event->method('getCommandsForEntity')
             ->with(CategoryDefinition::ENTITY_NAME)
