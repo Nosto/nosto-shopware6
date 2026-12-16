@@ -120,7 +120,7 @@ final class CategoryWrittenEventTest extends TestCase
             $this->categoryRepository([
                 $this->dynamic($streamId),
                 $this->dynamic($streamId, parentId: Uuid::randomHex()),
-            ]),
+            ], 2),
             $this->logger,
         );
 
@@ -153,7 +153,9 @@ final class CategoryWrittenEventTest extends TestCase
 
         self::assertSame(
             [
-                [EventsWriter::DYNAMIC_CATEGORY_PRODUCT_STREAM_ENTITY_NAME, $streamId]],
+                [EventsWriter::DYNAMIC_CATEGORY_PRODUCT_STREAM_ENTITY_NAME, $streamId],
+                [EventsWriter::CATEGORY_PRODUCT_ASSIGNMENT_ENTITY_NAME, $this->categoryId],
+            ],
             $this->writtenEvents,
         );
     }
@@ -276,7 +278,7 @@ final class CategoryWrittenEventTest extends TestCase
                 self::assertSame($this->context, $callContext);
                 $categories = new CategoryCollection();
 
-                if ($searchIndex % 2 === 0) {
+                if ($criteria->getFilters() === []) {
                     self::assertSame([$this->categoryId], $criteria->getIds());
                 } else {
                     $filter = $criteria->getFilters()[0] ?? null;
@@ -348,7 +350,10 @@ final class CategoryWrittenEventTest extends TestCase
         $success = null;
         $event = $this->writeEvent($categoryCommands, $translationCommands, $success);
 
-        $this->listener($this->categoryRepository($categoriesBySearch))->beforeCategoryWrite($event);
+        $this->listener($this->categoryRepository(
+            $categoriesBySearch,
+            $this->countDescendantSearches($categoryCommands),
+        ))->beforeCategoryWrite($event);
 
         self::assertSame([], $this->writtenEvents, 'Nothing may be queued before the write succeeds.');
         self::assertNotNull($success);
@@ -436,20 +441,30 @@ final class CategoryWrittenEventTest extends TestCase
     /**
      * @param list<array<string, array{string, string, string|null, string}>> $categoriesBySearch
      */
-    private function categoryRepository(array $categoriesBySearch): EntityRepository
+    private function categoryRepository(array $categoriesBySearch, int $descendantSearches = 0): EntityRepository
     {
         $repository = $this->createMock(EntityRepository::class);
         $searchIndex = 0;
-        $repository->expects(self::exactly(count($categoriesBySearch)))
+        $repository->expects(self::exactly(count($categoriesBySearch) + $descendantSearches))
             ->method('search')
             ->willReturnCallback(function (Criteria $criteria, Context $context) use (
                 &$searchIndex,
                 $categoriesBySearch,
             ): EntitySearchResult {
+                $categories = new CategoryCollection();
+                if ($criteria->getFilters() !== []) {
+                    return new EntitySearchResult(
+                        CategoryDefinition::ENTITY_NAME,
+                        0,
+                        $categories,
+                        new AggregationResultCollection(),
+                        $criteria,
+                        $context,
+                    );
+                }
+
                 self::assertSame([$this->categoryId], $criteria->getIds());
                 self::assertTrue($criteria->hasAssociation('translations'));
-
-                $categories = new CategoryCollection();
                 foreach ($categoriesBySearch[$searchIndex++] as $id => [$streamId, $assignmentType, $parentId, $name]) {
                     $translation = new CategoryTranslationEntity();
                     $translation->setUniqueIdentifier(Uuid::randomHex());
@@ -477,6 +492,21 @@ final class CategoryWrittenEventTest extends TestCase
             });
 
         return $repository;
+    }
+
+    /**
+     * @param list<WriteCommand> $categoryCommands
+     */
+    private function countDescendantSearches(array $categoryCommands): int
+    {
+        $movedCategories = 0;
+        foreach ($categoryCommands as $command) {
+            if (array_key_exists('parent_id', $command->getPayload())) {
+                ++$movedCategories;
+            }
+        }
+
+        return $movedCategories * 2;
     }
 
     /**
