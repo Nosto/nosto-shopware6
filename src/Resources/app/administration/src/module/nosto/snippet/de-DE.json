@@ -148,6 +148,10 @@
                   "label": "Aktiviere Tagging für alle SKUs",
                   "helpText": "Produkt- und SKU-Tagging hilft Nosto dabei, zu erkennen, welches Produkt angesehen wird. Es wird außerdem vom Crawler verwendet, um Ihre Produktdaten auf Nosto aktuell zu halten.\nFalls Sie eine langsame Performance Ihrer Produktseiten bemerken, deaktivieren Sie bitte diese Funktion und stellen Sie sicher, dass der Crawler im Nosto-Admin deaktiviert ist."
                 },
+                "enableListingDiagnosticsHeaders": {
+                    "label": "Nosto-Diagnose-Header aktivieren",
+                    "helpText": "Veröffentlicht Header mit Laufzeiten, Quellen und Produktzahlen in relevanten Storefront-Antworten. Zwischengespeicherte Antworten können frühere Header-Werte enthalten. X-Nosto-Measured-At zeigt, wann die Laufzeiten erfasst wurden. Nach dem Deaktivieren können die Header bis zur Cache-Leerung oder zum Ablauf im Cache bleiben."
+                },
                 "enableFallbackMechanism": {
                   "label": "Fallback-Mechanismus aktivieren",
                   "helpText": "Wenn dieses Kontrollkästchen aktiviert ist, wird auf die standardmäßige Shopware-Suche bzw. -Kategorie zurückgegriffen, falls Nosto keine Ergebnisse liefert."

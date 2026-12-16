@@ -258,6 +258,9 @@
         <service id="Nosto\NostoIntegration\Service\NostoSchedulerJobCountsProvider">
             <argument type="service" id="Doctrine\DBAL\Connection"/>
         </service>
+        <service id="Nosto\NostoIntegration\Model\ProductStream\DynamicCategoryProducts">
+            <argument key="$logger" type="service" id="monolog.logger.nosto_integration"/>
+        </service>
         <!-- /Services -->
 
         <!-- Decorators -->
@@ -268,6 +271,14 @@
             <argument type="service"
                       id="Nosto\NostoIntegration\Decorator\Storefront\Framework\Cookie\NostoCookieProvider.inner"/>
             <argument type="service" id="Nosto\NostoIntegration\Model\ConfigProvider"/>
+        </service>
+        <service
+                id="Nosto\NostoIntegration\Decorator\Core\Content\Product\DataAbstractionLayer\ProductStreamUpdater"
+                decorates="Shopware\Core\Content\Product\DataAbstractionLayer\ProductStreamUpdater"
+        >
+            <argument key="$decorated" type="service"
+                      id="Nosto\NostoIntegration\Decorator\Core\Content\Product\DataAbstractionLayer\ProductStreamUpdater.inner"/>
+            <argument key="$logger" type="service" id="monolog.logger.nosto_integration"/>
         </service>
         <!-- /Decorators -->
 
@@ -285,6 +296,7 @@
             <tag name="kernel.event_subscriber"/>
 
             <argument key="$categoryRepository" type="service" id="category.repository"/>
+            <argument key="$logger" type="service" id="monolog.logger.nosto_integration"/>
         </service>
 
         <service id="Nosto\NostoIntegration\EventListener\ProductWrittenDeletedEvent">

@@ -9,6 +9,7 @@ use Monolog\Logger;
 use Nosto\NostoIntegration\Decorator\Storefront\Framework\Cookie\NostoCookieProvider;
 use Nosto\NostoIntegration\Model\ConfigProvider;
 use Nosto\NostoIntegration\Model\Nosto\Entity\Helper\ProductHelper;
+use Nosto\NostoIntegration\Search\ListingDiagnostics;
 use Nosto\NostoIntegration\Search\Request\FacetResponseCache;
 use Nosto\NostoIntegration\Search\Request\Handler\AbstractRequestHandler;
 use Nosto\NostoIntegration\Search\Request\Handler\NavigationRequestHandler;
@@ -85,10 +86,27 @@ class SearchService
                 $this->disableNostoService($context->getContext());
                 return;
             }
-            $this->filterPayloadService->markInitialFilterContext($request, $context);
-            if (!$this->restoreInitialFilters($request, $criteria, $context)) {
-                $this->fetchFilters($request, $criteria, $context, $handler);
+            ListingDiagnostics::initialize($request, $this->configProvider, $context);
+            $request->attributes->set(ListingDiagnostics::FACET_REQUEST, true);
+            $restoredInitialFilters = false;
+            try {
+                $this->filterPayloadService->markInitialFilterContext($request, $context);
+                $restoredInitialFilters = $this->restoreInitialFilters($request, $criteria, $context);
+                if (!$restoredInitialFilters) {
+                    $this->fetchFilters($request, $criteria, $context, $handler);
+                }
+            } finally {
+                $request->attributes->remove(ListingDiagnostics::FACET_REQUEST);
             }
+
+            // This endpoint returns the availability facets, regardless of how the full filter list is built.
+            ListingDiagnostics::recordSource(
+                $request,
+                ListingDiagnostics::FACET_SOURCE,
+                !$criteria->hasExtension('nostoAvailableFilters')
+                    ? 'shopware-fallback'
+                    : ($restoredInitialFilters ? 'stored-filter-payload' : 'nosto-api'),
+            );
         }
     }
 
@@ -119,6 +137,7 @@ class SearchService
         SalesChannelContext $context,
         AbstractRequestHandler $requestHandler,
     ): void {
+        ListingDiagnostics::initialize($request, $this->configProvider, $context);
         $this->filterPayloadService->markInitialFilterContext($request, $context);
         $criteria->setOffset($this->paginationService->getRequestOffset($request, $criteria->getLimit()));
 
@@ -167,6 +186,7 @@ class SearchService
                 json_encode($filterMapping->getMap(), JSON_THROW_ON_ERROR),
             );
         } catch (Throwable $e) {
+            ListingDiagnostics::recordSource($request, ListingDiagnostics::FACET_SOURCE, 'shopware-fallback');
             /** @var NostoService $nostoService */
             $nostoService = $context->getContext()->getExtension('nostoService');
             $nostoService->disable();
