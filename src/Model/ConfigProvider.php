@@ -197,6 +197,15 @@ class ConfigProvider
         );
     }
 
+    public function isEnabledMultiCurrency($channelId = null, $languageId = null): bool
+    {
+        return $this->configService->getBool(
+            NostoConfigService::ENABLE_MULTI_CURRENCY,
+            $channelId,
+            $languageId,
+        );
+    }
+
     public function isEnabledVariations($channelId = null, $languageId = null): bool
     {
         return $this->configService->getBool(NostoConfigService::ENABLE_VARIATIONS, $channelId, $languageId);
