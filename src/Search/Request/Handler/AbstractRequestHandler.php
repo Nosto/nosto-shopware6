@@ -145,9 +145,17 @@ abstract class AbstractRequestHandler
             $filters = $this->parseFiltersFromResponse($response);
             $filterMapping = $this->parseFilterMappingFromResponse($response);
         } else {
-            // USE COOKIE FILTERS
-            $filters = ProductHelper::convertJsonToFilter($filterCookie);
-            $filterMapping = ProductHelper::convertJsonToFilterMapping($filterMappingCookie);
+            try {
+                // USE COOKIE FILTERS
+                $filters = ProductHelper::convertJsonToFilter($filterCookie);
+                $filterMapping = ProductHelper::convertJsonToFilterMapping($filterMappingCookie);
+            } catch (\Throwable $e) {
+                $this->logger->warning('Could not restore Nosto filters from stored payloads.', [
+                    'message' => $e->getMessage(),
+                ]);
+                $filters = $this->parseFiltersFromResponse($response);
+                $filterMapping = $this->parseFilterMappingFromResponse($response);
+            }
         }
 
         $criteria->addExtension('nostoFilters', $filters);
