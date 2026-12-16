@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Nosto\NostoIntegration\Service;
 
 use Nosto\NostoIntegration\Decorator\Storefront\Framework\Cookie\NostoCookieProvider;
+use Nosto\NostoIntegration\Search\Request\FacetResponseCache;
 use Shopware\Core\System\SalesChannel\SalesChannelContext;
 use Symfony\Component\HttpFoundation\Request;
 
@@ -43,7 +44,7 @@ class FilterPayloadService
             return null;
         }
 
-        return $this->filterPayloadStore->fetch($token);
+        return $this->filterPayloadStore->fetch($token, FacetResponseCache::TTL_SECONDS);
     }
 
     public function markInitialFilterContext(Request $request, SalesChannelContext $context): void

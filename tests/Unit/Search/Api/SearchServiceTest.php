@@ -49,6 +49,9 @@ final class SearchServiceTest extends TestCase
         $sortingHandlerService = $this->createMock(SortingHandlerService::class);
         $categoryRepository = $this->createMock(EntityRepository::class);
         $filterPayloadService = $this->createMock(FilterPayloadService::class);
+        $filterPayloadService
+            ->expects(self::once())
+            ->method('markInitialFilterContext');
         $service = new FilterOnlySearchService(
             $configProvider,
             new PaginationService(),

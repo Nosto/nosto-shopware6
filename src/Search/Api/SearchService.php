@@ -83,6 +83,7 @@ class SearchService
                 $this->disableNostoService($context->getContext());
                 return;
             }
+            $this->filterPayloadService->markInitialFilterContext($request, $context);
             if (!$this->restoreInitialFilters($request, $criteria, $context)) {
                 $this->fetchFilters($request, $criteria, $context, $handler);
             }

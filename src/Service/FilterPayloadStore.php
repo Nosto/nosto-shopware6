@@ -56,7 +56,7 @@ class FilterPayloadStore
         }
     }
 
-    public function fetch(?string $token): ?string
+    public function fetch(?string $token, ?int $maxAgeSeconds = null): ?string
     {
         if (!$token) {
             return null;
@@ -70,6 +70,11 @@ class FilterPayloadStore
                     RangeFilter::GT => $this->formatDateTime($this->now()),
                 ]),
             );
+            if ($maxAgeSeconds !== null) {
+                $criteria->addFilter(new RangeFilter('createdAt', [
+                    RangeFilter::GTE => $this->formatDateTime($this->now()->modify(sprintf('-%d seconds', $maxAgeSeconds))),
+                ]));
+            }
             $criteria->setLimit(1);
 
             $payload = $this->filterPayloadRepository
