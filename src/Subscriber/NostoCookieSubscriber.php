@@ -42,7 +42,7 @@ class NostoCookieSubscriber implements EventSubscriberInterface
     {
         $request = $event->getRequest();
         $response = $event->getResponse();
-        $this->createAbTestsCookie($request, $response);
+        $updatedAbTests = $this->createAbTestsCookie($request, $response);
 
         if (!$request->attributes->has('nostoAPIResult')) {
             return;
@@ -83,6 +83,10 @@ class NostoCookieSubscriber implements EventSubscriberInterface
             $response->headers->setCookie($nostoCookieFilter);
         }
 
+        $this->filterPayloadService->updateInitialFilterContextAbTests(
+            $request,
+            $updatedAbTests ?? $request->cookies->get('nosto_ab_tests'),
+        );
         $initialFilterContext = $request->attributes->get(FilterPayloadService::INITIAL_FILTER_CONTEXT_ATTRIBUTE);
         if (is_string($initialFilterContext) && is_string($token)) {
             $contexts = json_decode(
@@ -140,13 +144,16 @@ class NostoCookieSubscriber implements EventSubscriberInterface
         $response->headers->setCookie($nostoCookieFilterMapping);
     }
 
-    public function createAbTestsCookie(Request $request, Response $response): void
+    public function createAbTestsCookie(Request $request, Response $response): ?string
     {
         if (!$request->attributes->has('setNostoAbTestsCookie') || str_contains($request->getRequestUri(), "filter")) {
-            return;
+            return null;
         }
 
         $nostoCookieValue = $request->attributes->get('setNostoAbTestsCookie');
+        if (!is_string($nostoCookieValue)) {
+            return null;
+        }
         $nostoAbCookie = new Cookie(
             'nosto_ab_tests',
             $nostoCookieValue,
@@ -160,5 +167,7 @@ class NostoCookieSubscriber implements EventSubscriberInterface
         );
 
         $response->headers->setCookie($nostoAbCookie);
+
+        return $nostoCookieValue;
     }
 }

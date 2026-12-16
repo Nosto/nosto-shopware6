@@ -13,6 +13,8 @@ class FilterPayloadService
 {
     public const INITIAL_FILTER_CONTEXT_ATTRIBUTE = 'nostoInitialFilterContext';
 
+    private const INITIAL_FILTER_CONTEXT_DATA_ATTRIBUTE = 'nostoInitialFilterContextData';
+
     public function __construct(
         private readonly FilterPayloadStore $filterPayloadStore,
     ) {
@@ -49,17 +51,36 @@ class FilterPayloadService
 
     public function markInitialFilterContext(Request $request, SalesChannelContext $context): void
     {
+        $contextData = $this->getInitialFilterContextData($request, $context);
+        $request->attributes->set(self::INITIAL_FILTER_CONTEXT_DATA_ATTRIBUTE, $contextData);
         $request->attributes->set(
             self::INITIAL_FILTER_CONTEXT_ATTRIBUTE,
-            $this->getInitialFilterContext($request, $context),
+            $this->hashInitialFilterContext($contextData),
         );
     }
 
-    private function getInitialFilterContext(Request $request, SalesChannelContext $context): string
+    public function updateInitialFilterContextAbTests(Request $request, ?string $abTests): void
+    {
+        $contextData = $request->attributes->get(self::INITIAL_FILTER_CONTEXT_DATA_ATTRIBUTE);
+        if (!is_array($contextData)) {
+            return;
+        }
+
+        $contextData['abTests'] = $abTests;
+        $request->attributes->set(
+            self::INITIAL_FILTER_CONTEXT_ATTRIBUTE,
+            $this->hashInitialFilterContext($contextData),
+        );
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function getInitialFilterContextData(Request $request, SalesChannelContext $context): array
     {
         // Pagination and sorting do not affect facets. The remaining values identify the Nosto
         // search/navigation request and the sales-channel context that produced the response.
-        return hash('sha256', json_encode([
+        return [
             'type' => $request->get('navigationId') === null ? 'search' : 'navigation',
             'search' => $request->query->get('search'),
             'navigationId' => $request->get('navigationId'),
@@ -67,6 +88,14 @@ class FilterPayloadService
             'languageId' => $context->getLanguageId(),
             'currencyId' => $context->getCurrencyId(),
             'abTests' => $request->cookies->get('nosto_ab_tests'),
-        ], JSON_THROW_ON_ERROR));
+        ];
+    }
+
+    /**
+     * @param array<string, mixed> $contextData
+     */
+    private function hashInitialFilterContext(array $contextData): string
+    {
+        return hash('sha256', json_encode($contextData, JSON_THROW_ON_ERROR));
     }
 }
