@@ -202,8 +202,10 @@ class SearchService
         }
     }
 
-    private function restoreStoredFilters(Request $request, SalesChannelContext $context): ?\Nosto\NostoIntegration\Struct\FiltersExtension
-    {
+    private function restoreStoredFilters(
+        Request $request,
+        SalesChannelContext $context,
+    ): ?\Nosto\NostoIntegration\Struct\FiltersExtension {
         $payload = $this->filterPayloadService->resolveInitialFilterPayload($request, $context);
         if (!$payload) {
             return null;
@@ -220,8 +222,9 @@ class SearchService
         }
     }
 
-    private function createFilterMapping(\Nosto\NostoIntegration\Struct\FiltersExtension $filters): \Nosto\NostoIntegration\Struct\IdToFieldMapping
-    {
+    private function createFilterMapping(
+        \Nosto\NostoIntegration\Struct\FiltersExtension $filters,
+    ): \Nosto\NostoIntegration\Struct\IdToFieldMapping {
         $mapping = new \Nosto\NostoIntegration\Struct\IdToFieldMapping();
         foreach ($filters->getFilters() as $filter) {
             $mapping->addMapping($filter->getId(), $filter->getField());

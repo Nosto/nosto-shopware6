@@ -127,10 +127,14 @@ final class SearchServiceTest extends TestCase
                 SalesChannelContext $context,
                 ?int $limit = null,
             ): SearchResult {
-                return new SearchResult(json_decode('{"products":{"facets":[{"id":"price","name":"Price","field":"price","type":"stats","min":0,"max":100}]}}'));
+                return new SearchResult(json_decode(
+                    '{"products":{"facets":[{"id":"price","name":"Price","field":"price","type":"stats","min":0,"max":100}]}}',
+                ));
             }
         };
-        $payload = $this->payload('{"data":{"search":{"products":{"facets":[{"id":"brand","name":"Brand","field":"brand","type":"terms","data":[]}]}}}}');
+        $payload = $this->payload(
+            '{"data":{"search":{"products":{"facets":[{"id":"brand","name":"Brand","field":"brand","type":"terms","data":[]}]}}}}',
+        );
         $filterPayloadService = $this->createMock(FilterPayloadService::class);
         $filterPayloadService->method('resolveInitialFilterPayload')->willReturn($payload);
         $criteria = new Criteria();
