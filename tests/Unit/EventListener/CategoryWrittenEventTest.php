@@ -25,8 +25,8 @@ use Shopware\Core\Framework\DataAbstractionLayer\Search\AggregationResult\Aggreg
 use Shopware\Core\Framework\DataAbstractionLayer\Search\Criteria;
 use Shopware\Core\Framework\DataAbstractionLayer\Search\EntitySearchResult;
 use Shopware\Core\Framework\DataAbstractionLayer\Search\Filter\ContainsFilter;
-use Shopware\Core\Framework\DataAbstractionLayer\Write\Command\DeleteCommand;
 use Shopware\Core\Framework\DataAbstractionLayer\Write\Command\ChangeSet;
+use Shopware\Core\Framework\DataAbstractionLayer\Write\Command\DeleteCommand;
 use Shopware\Core\Framework\DataAbstractionLayer\Write\Command\InsertCommand;
 use Shopware\Core\Framework\DataAbstractionLayer\Write\Command\UpdateCommand;
 use Shopware\Core\Framework\DataAbstractionLayer\Write\Command\WriteCommand;
@@ -166,8 +166,12 @@ final class CategoryWrittenEventTest extends TestCase
     {
         $command = $this->updateCommand(['product_assignment_type']);
         $command->method('getChangeSet')->willReturn(new ChangeSet(
-            ['product_assignment_type' => 'value'],
-            ['product_assignment_type' => 'value'],
+            [
+                'product_assignment_type' => 'value',
+            ],
+            [
+                'product_assignment_type' => 'value',
+            ],
             false,
         ));
 
@@ -448,8 +452,12 @@ final class CategoryWrittenEventTest extends TestCase
     {
         $command = $this->updateCommand(['product_assignment_type']);
         $command->method('getChangeSet')->willReturn(new ChangeSet(
-            ['product_assignment_type' => 'old-value'],
-            ['product_assignment_type' => 'value'],
+            [
+                'product_assignment_type' => 'old-value',
+            ],
+            [
+                'product_assignment_type' => 'value',
+            ],
             false,
         ));
 

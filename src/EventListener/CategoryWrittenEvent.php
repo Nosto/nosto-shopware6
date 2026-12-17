@@ -277,7 +277,9 @@ class CategoryWrittenEvent implements EventSubscriberInterface
         foreach ($event->getCommands() as $command) {
             if ($command->getEntityName() !== CategoryDefinition::ENTITY_NAME
                 || !$this->hasAnyField($command, ['product_assignment_type'])
-                || ($command instanceof UpdateCommand && !$command->getChangeSet()?->hasChanged('product_assignment_type'))
+                || ($command instanceof UpdateCommand && !$command->getChangeSet()?->hasChanged(
+                    'product_assignment_type',
+                ))
             ) {
                 continue;
             }
