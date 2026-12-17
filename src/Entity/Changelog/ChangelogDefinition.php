@@ -37,6 +37,8 @@ class ChangelogDefinition extends EntityDefinition
             (new StringField('entity_type', 'entityType'))->addFlags(new Required()),
             (new IdField('entity_id', 'entityId'))->addFlags(new Required()),
             new StringField('product_number', 'productNumber'),
+            // No foreign key: a row must stay readable after its claiming job is cleaned up.
+            new IdField('claimed_by_job_id', 'claimedByJobId'),
         ]);
     }
 }

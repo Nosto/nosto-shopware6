@@ -34,6 +34,52 @@ final class DynamicCategoryProductsTest extends TestCase
         );
     }
 
+    /**
+     * A sync rebuilds a variant's parent with all of its variants, so variants that joined or left are
+     * queued as their parent, once.
+     */
+    public function testQueuesTheParentOnceForVariantsThatJoinedOrLeft(): void
+    {
+        $context = Context::createDefaultContext();
+        $eventsWriter = $this->createMock(EventsWriter::class);
+        $eventsWriter->expects(self::once())
+            ->method('writeProductEvents')
+            ->with([
+                'parent' => 'SW-PARENT',
+                'standalone' => 'SW-STANDALONE',
+            ], $context);
+
+        $this->products($eventsWriter)->queueMembershipChange(
+            'stream-id',
+            ['variant-parent-2'],
+            ['variant-parent-1', 'standalone'],
+            $context,
+        );
+    }
+
+    /**
+     * Chunks are mapped one by one, so a parent with variants in several chunks is queued only in the
+     * first of them.
+     */
+    public function testQueuesAParentOnlyOnceAcrossChunks(): void
+    {
+        $context = Context::createDefaultContext();
+        $joined = array_map(static fn (int $i): string => 'variant-parent-' . $i, range(1, 501));
+        $written = [];
+        $eventsWriter = $this->createMock(EventsWriter::class);
+        $eventsWriter->expects(self::exactly(2))
+            ->method('writeProductEvents')
+            ->willReturnCallback(static function (array $mapping) use (&$written): void {
+                $written[] = $mapping;
+            });
+
+        $this->products($eventsWriter)->queueMembershipChange('stream-id', [], $joined, $context);
+
+        self::assertSame([[
+            'parent' => 'SW-PARENT',
+        ], []], $written);
+    }
+
     public function testQueuesWholeGroupWhenManyProductsJoined(): void
     {
         $context = Context::createDefaultContext();
@@ -89,12 +135,18 @@ final class DynamicCategoryProductsTest extends TestCase
 
     private function products(EventsWriter $eventsWriter, ?LoggerInterface $logger = null): DynamicCategoryProducts
     {
+        // Variants, named "variant-<parent>-<n>", map to their parent; other ids are their own parent.
         $productHelper = $this->createMock(ProductHelper::class);
-        $productHelper->method('loadOrderNumberMapping')->willReturnCallback(
-            static fn (array $ids): array => array_combine(
-                $ids,
-                array_map(static fn (string $id): string => 'SW-' . strtoupper($id), $ids),
-            ),
+        $productHelper->method('loadParentOrderNumberMapping')->willReturnCallback(
+            static function (array $ids): array {
+                $mapping = [];
+                foreach ($ids as $id) {
+                    $parentId = preg_match('/^variant-(.+)-\d+$/', $id, $match) === 1 ? $match[1] : $id;
+                    $mapping[$parentId] = 'SW-' . strtoupper($parentId);
+                }
+
+                return $mapping;
+            },
         );
 
         return new DynamicCategoryProducts(
