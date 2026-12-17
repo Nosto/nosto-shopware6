@@ -51,6 +51,12 @@ class ProductSyncHandler implements Job\JobHandlerInterface
 
     private const PRODUCT_LOAD_BATCH_SIZE = 50;
 
+    /**
+     * The current message's ProductSyncMessage::isDeleteVariantsOfExcludedParents(). Kept here instead of
+     * being passed to doOperation(), so subclasses that override doOperation() keep its signature.
+     */
+    private bool $deleteVariantsOfExcludedParents = false;
+
     public function __construct(
         private readonly AbstractSalesChannelContextFactory $channelContextFactory,
         private readonly PartialProvider $partialProductProvider,
@@ -84,19 +90,28 @@ class ProductSyncHandler implements Job\JobHandlerInterface
 
         $accounts = $this->resolveAccounts($message);
 
-        foreach ($accounts as $account) {
-            $channelContext = $this->createAccountContext($account, $message->getContext());
-            $channelContext->setRuleIds($this->loadRuleIds($channelContext));
+        // Restored afterwards instead of reset, so an execute() nested in this one, e.g. from an event
+        // subscriber, leaves this message's flag in place.
+        $previousDeleteVariantsOfExcludedParents = $this->deleteVariantsOfExcludedParents;
+        $this->deleteVariantsOfExcludedParents = $message->isDeleteVariantsOfExcludedParents();
+        try {
+            foreach ($accounts as $account) {
+                $channelContext = $this->createAccountContext($account, $message->getContext());
+                $channelContext->setRuleIds($this->loadRuleIds($channelContext));
 
-            if ($shouldLogExtra === null) {
-                $shouldLogExtra = $this->shouldLogExtra($channelContext);
-                $jobStartedAt = $shouldLogExtra ? microtime(true) : null;
-            }
-            $accountOperationResult = $this->doOperation($account, $channelContext, $message->getProductIds());
+                if ($shouldLogExtra === null) {
+                    $shouldLogExtra = $this->shouldLogExtra($channelContext);
+                    $jobStartedAt = $shouldLogExtra ? microtime(true) : null;
+                }
+                $accountOperationResult = $this->doOperation($account, $channelContext, $message->getProductIds());
 
-            foreach ($accountOperationResult->getMessages() as $error) {
-                $operationResult->addMessage($error);
+                foreach ($accountOperationResult->getMessages() as $error) {
+                    $operationResult->addMessage($error);
+                }
             }
+        } finally {
+            // The handler is a shared service: the next message, or a direct doOperation() call, starts without it.
+            $this->deleteVariantsOfExcludedParents = $previousDeleteVariantsOfExcludedParents;
         }
 
         if ($shouldLogExtra && $jobStartedAt !== null && $accounts !== []) {
@@ -252,10 +267,12 @@ class ProductSyncHandler implements Job\JobHandlerInterface
             );
         }
 
-        $deletedProductIds = [
-            ...$deletedProductIds,
-            ...$this->getVariantIdsOfExcludedParents($existentProducts, $loadedParentIds),
-        ];
+        if ($this->deleteVariantsOfExcludedParents) {
+            $deletedProductIds = [
+                ...$deletedProductIds,
+                ...$this->getVariantIdsOfExcludedParents($existentProducts, $loadedParentIds),
+            ];
+        }
 
         if (!empty($deletedProductIds)) {
             try {
