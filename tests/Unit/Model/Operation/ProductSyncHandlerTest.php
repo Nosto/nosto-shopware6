@@ -333,48 +333,89 @@ final class ProductSyncHandlerTest extends TestCase
      * product it had under its old parent unless it is deleted. A variant of a synced parent is left to
      * that parent's sync.
      */
-    public function testDoOperationDeletesRequestedVariantsWhoseParentIsExcluded(): void
+    public function testExecuteDeletesRequestedVariantsWhoseParentIsExcludedWhenTheMessageAsks(): void
     {
-        $context = $this->createMock(SalesChannelContext::class);
+        $handler = $this->createExcludedParentHandler();
 
-        $existingProducts = $this->createMock(EntitySearchResult::class);
-        $existingProducts->method('getElements')->willReturn([
-            'moved-variant-id' => $this->productEntity('moved-variant-id', 'excluded-parent-id'),
-            'other-variant-id' => $this->productEntity('other-variant-id', 'synced-parent-id'),
-            'synced-parent-id' => $this->productEntity('synced-parent-id', null),
-        ]);
-        $existingProductsIterator = $this->createMock(RepositoryIterator::class);
-        $existingProductsIterator->method('fetch')->willReturnOnConsecutiveCalls($existingProducts, null);
-
-        // Only the synced parent passes this account's filters.
-        $parents = $this->createMock(EntitySearchResult::class);
-        $parents->method('getEntities')->willReturn(new EntityCollection([
-            new PartialEntity([
-                'id' => 'synced-parent-id',
-            ]),
-        ]));
-        $parentProductsIterator = $this->createMock(RepositoryIterator::class);
-        $parentProductsIterator->method('fetch')->willReturnOnConsecutiveCalls($parents, null);
-
-        $productHelper = $this->createMock(ProductHelper::class);
-        $productHelper->method('getProductsIterator')->willReturn($existingProductsIterator);
-        $productHelper->method('loadExistingParentProducts')->willReturn($parentProductsIterator);
-
-        $handler = $this->createHandler(productHelper: $productHelper);
-        $handler->skipUpsertOperation = true;
-
-        $handler->doOperationPublic(
-            new Account('sales-channel-id', 'language-id', 'account', new KeyChain([])),
-            $context,
-            [
-                'moved-variant-id' => 'SW-MOVED',
-                'other-variant-id' => 'SW-OTHER',
-                'synced-parent-id' => 'SW-PARENT',
-                'deleted-product-id' => 'SW-DELETED',
-            ],
-        );
+        $handler->execute($this->excludedParentMessage(true));
 
         self::assertSame(['deleted-product-id', 'moved-variant-id'], $handler->deletedProductIds);
+    }
+
+    /**
+     * The full catalog sync requests every variant. Without the flag, a variant of an excluded parent is
+     * left alone, so it is not deleted again on every run.
+     */
+    public function testExecuteKeepsVariantsOfExcludedParentsWithoutTheFlag(): void
+    {
+        $handler = $this->createExcludedParentHandler();
+
+        $handler->execute($this->excludedParentMessage(false));
+
+        self::assertSame(['deleted-product-id'], array_values($handler->deletedProductIds));
+    }
+
+    /**
+     * The handler is a shared service, so the flag must not carry over to the next message or to a direct
+     * doOperation() call, also when the message fails.
+     */
+    public function testTheFlagEndsWithItsMessage(): void
+    {
+        $handler = $this->createExcludedParentHandler(failFirstLoad: true);
+
+        try {
+            $handler->execute($this->excludedParentMessage(true));
+            self::fail('The first product load should fail.');
+        } catch (\RuntimeException) {
+        }
+        $handler->doOperationPublic(
+            new Account('sales-channel-id', 'language-id', 'account', new KeyChain([])),
+            $this->createMock(SalesChannelContext::class),
+            $this->excludedParentMessage(false)->getProductIds(),
+        );
+        self::assertSame(['deleted-product-id'], array_values($handler->deletedProductIds));
+
+        $handler->execute($this->excludedParentMessage(true));
+        $handler->doOperationPublic(
+            new Account('sales-channel-id', 'language-id', 'account', new KeyChain([])),
+            $this->createMock(SalesChannelContext::class),
+            $this->excludedParentMessage(false)->getProductIds(),
+        );
+        self::assertSame(['deleted-product-id'], array_values($handler->deletedProductIds));
+    }
+
+    /**
+     * An execute() nested in another one, e.g. from a subscriber of an event dispatched during the sync,
+     * must not take the outer message's flag away.
+     */
+    public function testANestedExecuteKeepsTheOuterMessagesFlag(): void
+    {
+        $handler = $this->createExcludedParentHandler();
+        $nested = false;
+        $handler->onUpsert = function () use ($handler, &$nested): void {
+            if (!$nested) {
+                $nested = true;
+                $handler->execute($this->excludedParentMessage(false));
+            }
+        };
+
+        $handler->execute($this->excludedParentMessage(true));
+
+        self::assertTrue($nested);
+        self::assertSame(['deleted-product-id', 'moved-variant-id'], $handler->deletedProductIds);
+    }
+
+    /**
+     * A subclass that overrides doOperation() with its original three parameters must still load.
+     */
+    public function testDoOperationKeepsItsSignature(): void
+    {
+        $parameters = (new \ReflectionMethod(ProductSyncHandler::class, 'doOperation'))->getParameters();
+
+        self::assertSame(
+            ['account', 'context', 'ids'],
+            array_map(static fn (\ReflectionParameter $parameter): string => $parameter->getName(), $parameters),
+        );
     }
 
     /**
@@ -472,6 +513,74 @@ final class ProductSyncHandlerTest extends TestCase
         ];
     }
 
+    /**
+     * One account, whose sync excludes the moved variant's new parent and loads only "synced-parent-id".
+     */
+    private function createExcludedParentHandler(bool $failFirstLoad = false): TestableProductSyncHandler
+    {
+        $productHelper = $this->createMock(ProductHelper::class);
+        $loads = 0;
+        $productHelper->method('getProductsIterator')->willReturnCallback(
+            function () use (&$loads, $failFirstLoad): RepositoryIterator {
+                if ($failFirstLoad && $loads++ === 0) {
+                    throw new \RuntimeException('Product load failed.');
+                }
+
+                $existingProducts = $this->createMock(EntitySearchResult::class);
+                $existingProducts->method('getElements')->willReturn([
+                    'moved-variant-id' => $this->productEntity('moved-variant-id', 'excluded-parent-id'),
+                    'other-variant-id' => $this->productEntity('other-variant-id', 'synced-parent-id'),
+                    'synced-parent-id' => $this->productEntity('synced-parent-id', null),
+                ]);
+                $iterator = $this->createMock(RepositoryIterator::class);
+                $iterator->method('fetch')->willReturnOnConsecutiveCalls($existingProducts, null);
+
+                return $iterator;
+            },
+        );
+        $productHelper->method('loadExistingParentProducts')->willReturnCallback(
+            function (): RepositoryIterator {
+                $parents = $this->createMock(EntitySearchResult::class);
+                $parents->method('getEntities')->willReturn(new EntityCollection([
+                    new PartialEntity([
+                        'id' => 'synced-parent-id',
+                    ]),
+                ]));
+                $iterator = $this->createMock(RepositoryIterator::class);
+                $iterator->method('fetch')->willReturnOnConsecutiveCalls($parents, null);
+
+                return $iterator;
+            },
+        );
+
+        $accountProvider = $this->createMock(AccountProvider::class);
+        $accountProvider->method('all')->willReturn([
+            new Account('sales-channel-id', 'language-id', 'account', new KeyChain([])),
+        ]);
+
+        $handler = $this->createHandler(productHelper: $productHelper, accountProvider: $accountProvider);
+        $handler->skipUpsertOperation = true;
+        $handler->accountContextStub = $this->createMock(SalesChannelContext::class);
+
+        return $handler;
+    }
+
+    private function excludedParentMessage(bool $deleteVariantsOfExcludedParents): ProductSyncMessage
+    {
+        return new ProductSyncMessage(
+            'job-id',
+            'parent-job-id',
+            [
+                'moved-variant-id' => 'SW-MOVED',
+                'other-variant-id' => 'SW-OTHER',
+                'synced-parent-id' => 'SW-PARENT',
+                'deleted-product-id' => 'SW-DELETED',
+            ],
+            Context::createDefaultContext(),
+            deleteVariantsOfExcludedParents: $deleteVariantsOfExcludedParents,
+        );
+    }
+
     private function productEntity(string $id, ?string $parentId): ProductEntity
     {
         $product = new ProductEntity();
@@ -509,6 +618,16 @@ final class TestableProductSyncHandler extends ProductSyncHandler
     public bool $skipUpsertOperation = false;
 
     public int $upsertOperationCount = 0;
+
+    /**
+     * Set to let execute() run without building a real sales channel context.
+     */
+    public ?SalesChannelContext $accountContextStub = null;
+
+    /**
+     * Called for every upsert batch, as an event subscriber would be.
+     */
+    public ?\Closure $onUpsert = null;
 
     /**
      * @var string[]
@@ -555,6 +674,19 @@ final class TestableProductSyncHandler extends ProductSyncHandler
         return $this->doOperation($account, $context, $ids);
     }
 
+    protected function createAccountContext(Account $account, Context $context): SalesChannelContext
+    {
+        return $this->accountContextStub ?? parent::createAccountContext($account, $context);
+    }
+
+    /**
+     * @return string[]
+     */
+    protected function loadRuleIds(SalesChannelContext $channelContext): array
+    {
+        return $this->accountContextStub !== null ? [] : parent::loadRuleIds($channelContext);
+    }
+
     protected function doUpsertOperation(
         Account $account,
         SalesChannelContext $context,
@@ -568,6 +700,9 @@ final class TestableProductSyncHandler extends ProductSyncHandler
         }
 
         ++$this->upsertOperationCount;
+        if ($this->onUpsert !== null) {
+            ($this->onUpsert)();
+        }
     }
 
     protected function doDeleteOperation(

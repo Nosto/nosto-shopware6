@@ -75,6 +75,8 @@ final class EntityChangelogSyncHandlerTest extends TestCase
         self::assertSame([
             $productId => 'SW-DEMO-1',
         ], $scheduled[0]->getProductIds());
+        // Only the changelog requests a moved variant itself, so only its syncs delete variants of excluded parents.
+        self::assertTrue($scheduled[0]->isDeleteVariantsOfExcludedParents());
         self::assertSame([$categoryId], array_values($scheduled[1]->getCategoryIds()));
 
         // Exactly the rows that were read are removed, by row id, never by entity id, and only while
@@ -264,6 +266,14 @@ final class EntityChangelogSyncHandlerTest extends TestCase
                 $parentId => 'SW-PARENT',
             ]],
             array_map(static fn (ProductSyncMessage $job): array => $job->getProductIds(), $scheduled),
+        );
+        // A product group's members are parents, so nothing of theirs needs the variant delete.
+        self::assertSame(
+            [false, false],
+            array_map(
+                static fn (ProductSyncMessage $job): bool => $job->isDeleteVariantsOfExcludedParents(),
+                $scheduled,
+            ),
         );
     }
 

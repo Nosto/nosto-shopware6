@@ -171,6 +171,8 @@ final class FullCatalogSyncHandlerTest extends TestCase
         self::assertInstanceOf(CategorySyncMessage::class, $scheduledMessages[2]);
         self::assertSame(['SW-DEMO-1'], array_values($scheduledMessages[0]->getProductIds()));
         self::assertSame(['SW-DEMO-2'], array_values($scheduledMessages[1]->getProductIds()));
+        self::assertFalse($scheduledMessages[0]->isDeleteVariantsOfExcludedParents());
+        self::assertFalse($scheduledMessages[1]->isDeleteVariantsOfExcludedParents());
         self::assertSame([$categoryId], array_values($scheduledMessages[2]->getCategoryIds()));
         // Keyset, not offset: the first read starts at the bottom, each later read seeks past the
         // previous batch's highest auto-increment, and the offset never moves.

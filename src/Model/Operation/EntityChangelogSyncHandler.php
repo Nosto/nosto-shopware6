@@ -435,6 +435,7 @@ class EntityChangelogSyncHandler implements JobHandlerInterface, GeneratingHandl
         ): int {
             $accountCount = 0;
             foreach ($this->accountProvider->all($context) as $account) {
+                // A variant is queued as itself when it moved to another parent, see ProductWrittenDeletedEvent.
                 $jobMessage = new ProductSyncMessage(
                     Uuid::randomHex(),
                     $parentJobId,
@@ -443,6 +444,7 @@ class EntityChangelogSyncHandler implements JobHandlerInterface, GeneratingHandl
                     null,
                     $account->getChannelId(),
                     $account->getLanguageId(),
+                    deleteVariantsOfExcludedParents: true,
                 );
                 $this->jobScheduler->schedule($jobMessage);
                 ++$accountCount;
