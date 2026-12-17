@@ -486,7 +486,6 @@ class EntityChangelogSyncHandler implements JobHandlerInterface, GeneratingHandl
         string $parentJobId,
     ): int {
         $accounts = null;
-        $processedProductStreamIds = [];
         $streamCount = 0;
         $productCount = 0;
         $scheduledJobCount = 0;
@@ -502,23 +501,14 @@ class EntityChangelogSyncHandler implements JobHandlerInterface, GeneratingHandl
                 $context,
                 $parentJobId,
                 &$accounts,
-                &$processedProductStreamIds,
                 &$productCount,
                 &$scheduledJobCount,
                 &$streamCount,
             ): int {
-                $newProductStreamIds = [];
-                foreach ($productStreamIds as $productStreamId) {
-                    if (isset($processedProductStreamIds[$productStreamId])) {
-                        continue;
-                    }
-
-                    $processedProductStreamIds[$productStreamId] = true;
-                    $newProductStreamIds[] = $productStreamId;
-                }
-
-                $streamCount += count($newProductStreamIds);
-                if ($newProductStreamIds === []) {
+                // A stream seen again in a later batch of this run is synced again: its row was written
+                // after the earlier sync was dispatched, so that sync may have loaded older data.
+                $streamCount += count($productStreamIds);
+                if ($productStreamIds === []) {
                     return 0;
                 }
 
@@ -528,16 +518,23 @@ class EntityChangelogSyncHandler implements JobHandlerInterface, GeneratingHandl
                 }
 
                 $criteria = NostoCriteriaFactory::create('product_sync.changelog.dynamic_category_products');
-                $criteria->addFilter(new EqualsAnyFilter('streams.id', $newProductStreamIds));
+                $criteria->addFilter(new EqualsAnyFilter('streams.id', $productStreamIds));
                 $criteria->setLimit($batchSize);
                 $productIterator = new RepositoryIterator($this->productRepository, $context, $criteria);
 
                 $batchJobCount = 0;
+                $queuedParentIds = [];
                 while (($productIds = $productIterator->fetchIds()) !== null) {
-                    $productNumberMapping = $this->productHelper->loadOrderNumberMapping($productIds, $context);
+                    // A sync rebuilds a variant's parent with all of its variants, so each parent is sent
+                    // once, even when several of its variants are in the group.
+                    $productNumberMapping = array_diff_key(
+                        $this->productHelper->loadParentOrderNumberMapping($productIds, $context),
+                        $queuedParentIds,
+                    );
                     if ($productNumberMapping === []) {
                         continue;
                     }
+                    $queuedParentIds += $productNumberMapping;
 
                     $productCount += count($productNumberMapping);
                     foreach ($accounts as $account) {

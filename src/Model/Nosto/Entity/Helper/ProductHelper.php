@@ -394,6 +394,36 @@ class ProductHelper implements ResetInterface
     }
 
     /**
+     * Maps products to their parent, or to themselves without one, and loads the numbers of those.
+     *
+     * @param string[] $ids
+     *
+     * @return array<string, string> parent id => parent product number
+     */
+    public function loadParentOrderNumberMapping(array $ids, Context $context): array
+    {
+        if ($ids === []) {
+            return [];
+        }
+
+        /** @var list<string> $parentIds */
+        $parentIds = $this->connection->fetchFirstColumn(
+            'SELECT DISTINCT LOWER(HEX(COALESCE(`parent_id`, `id`)))
+             FROM `product`
+             WHERE `id` IN (:ids) AND `version_id` = :versionId',
+            [
+                'ids' => Uuid::fromHexToBytesList($ids),
+                'versionId' => Uuid::fromHexToBytes($context->getVersionId()),
+            ],
+            [
+                'ids' => ArrayParameterType::BINARY,
+            ],
+        );
+
+        return $this->loadOrderNumberMapping($parentIds, $context);
+    }
+
+    /**
      * @param string[] $productNumbers
      *
      * @return array<string, list<string>> product number => ids of the products that use it

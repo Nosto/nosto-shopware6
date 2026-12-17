@@ -64,7 +64,7 @@ class NavigationRequestHandler extends AbstractRequestHandler
             );
         }
 
-        return $this->executeRequest($request, $searchOperation, $limit);
+        return $this->executeRequest($request, $searchOperation, $limit, 'cm');
     }
 
     private function fetchCategoryPath(string $categoryId, SalesChannelContext $context): ?string
