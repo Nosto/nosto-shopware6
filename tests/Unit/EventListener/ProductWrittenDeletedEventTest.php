@@ -8,9 +8,6 @@ use Closure;
 use Nosto\NostoIntegration\Async\EventsWriter;
 use Nosto\NostoIntegration\EventListener\ProductWrittenDeletedEvent;
 use Nosto\NostoIntegration\Model\ConfigProvider;
-use Nosto\NostoIntegration\Model\Nosto\Account;
-use Nosto\NostoIntegration\Model\Nosto\Account\KeyChain;
-use Nosto\NostoIntegration\Model\Nosto\Account\Provider as AccountProvider;
 use Nosto\NostoIntegration\Model\Nosto\Entity\Helper\ProductHelper;
 use PHPUnit\Framework\TestCase;
 use Shopware\Core\Content\Product\ProductDefinition;
@@ -63,7 +60,6 @@ final class ProductWrittenDeletedEventTest extends TestCase
             $eventsWriter,
             $productHelper,
             $this->createMock(ConfigProvider::class),
-            $this->createMock(AccountProvider::class),
         );
 
         $listener->onProductWritten($event);
@@ -105,7 +101,6 @@ final class ProductWrittenDeletedEventTest extends TestCase
             $eventsWriter,
             $productHelper,
             $this->createMock(ConfigProvider::class),
-            $this->createMock(AccountProvider::class),
         );
 
         $listener->beforeDelete($event);
@@ -113,7 +108,7 @@ final class ProductWrittenDeletedEventTest extends TestCase
         $capturedSuccessCallback();
     }
 
-    public function testOnProductWrittenIncludesCurrentAndPreviousParentsWhenCalculationIsEnabled(): void
+    public function testOnProductWrittenQueuesBothParentsAndTheVariantWhenAVariantMoves(): void
     {
         $context = Context::createDefaultContext();
         $childId = Uuid::randomHex();
@@ -145,21 +140,12 @@ final class ProductWrittenDeletedEventTest extends TestCase
         $productHelper = $this->createMock(ProductHelper::class);
         $productHelper->expects($this->once())
             ->method('loadOrderNumberMapping')
-            ->with([$childId, $newParentId, $oldParentId], $context)
+            ->with([$newParentId, $oldParentId, $childId], $context)
             ->willReturn([
-                $childId => 'CHILD',
                 $newParentId => 'NEW-PARENT',
                 $oldParentId => 'OLD-PARENT',
+                $childId => 'CHILD',
             ]);
-
-        $configProvider = $this->createMock(ConfigProvider::class);
-        $configProvider->method('isEnabledCalculateParentStockFromVariants')
-            ->with('sales-channel-id', 'language-id')
-            ->willReturn(true);
-        $accountProvider = $this->createMock(AccountProvider::class);
-        $accountProvider->method('all')->with($context)->willReturn([
-            new Account('sales-channel-id', 'language-id', 'account', new KeyChain([])),
-        ]);
 
         $eventsWriter = $this->createMock(EventsWriter::class);
         $calls = [];
@@ -177,19 +163,100 @@ final class ProductWrittenDeletedEventTest extends TestCase
         $listener = new ProductWrittenDeletedEvent(
             $eventsWriter,
             $productHelper,
-            $configProvider,
-            $accountProvider,
+            $this->createMock(ConfigProvider::class),
         );
         $listener->onProductWritten($event);
 
         self::assertSame([
-            [ProductDefinition::ENTITY_NAME, $childId, $context, 'CHILD'],
             [ProductDefinition::ENTITY_NAME, $newParentId, $context, 'NEW-PARENT'],
+            [ProductDefinition::ENTITY_NAME, $oldParentId, $context, 'OLD-PARENT'],
+            // Its old Nosto product is removed in accounts whose sync excludes the new parent.
+            [ProductDefinition::ENTITY_NAME, $childId, $context, 'CHILD'],
+        ], $calls);
+    }
+
+    public function testOnProductWrittenQueuesSiblingVariantsOnceUnderTheirParent(): void
+    {
+        $context = Context::createDefaultContext();
+        $parentId = Uuid::randomHex();
+        $firstVariantId = Uuid::randomHex();
+        $secondVariantId = Uuid::randomHex();
+        $standaloneId = Uuid::randomHex();
+        $event = new EntityWrittenEvent(ProductDefinition::ENTITY_NAME, [
+            // Parent unchanged, so it is only known from the existence state.
+            $this->createUpdateResult($firstVariantId, [
+                'stock' => 3,
+            ], $parentId),
+            // Parent sent in the payload, as on a variant insert.
+            new EntityWriteResult(
+                $secondVariantId,
+                [
+                    'parentId' => $parentId,
+                ],
+                ProductDefinition::ENTITY_NAME,
+                EntityWriteResult::OPERATION_INSERT,
+            ),
+            $this->createUpdateResult($standaloneId, [
+                'stock' => 1,
+            ], null),
+        ], $context);
+
+        $productHelper = $this->createMock(ProductHelper::class);
+        $productHelper->expects($this->once())
+            ->method('loadOrderNumberMapping')
+            ->with([$parentId, $standaloneId], $context)
+            ->willReturn([
+                $standaloneId => 'STANDALONE',
+                $parentId => 'PARENT',
+            ]);
+
+        $calls = [];
+        $listener = new ProductWrittenDeletedEvent(
+            $this->createRecordingEventsWriter($calls),
+            $productHelper,
+            $this->createMock(ConfigProvider::class),
+        );
+        $listener->onProductWritten($event);
+
+        self::assertSame([
+            [ProductDefinition::ENTITY_NAME, $parentId, $context, 'PARENT'],
+            [ProductDefinition::ENTITY_NAME, $standaloneId, $context, 'STANDALONE'],
+        ], $calls);
+    }
+
+    public function testOnProductWrittenQueuesTheProductAndItsOldParentWhenItBecomesStandalone(): void
+    {
+        $context = Context::createDefaultContext();
+        $oldParentId = Uuid::randomHex();
+        $productId = Uuid::randomHex();
+        $event = new EntityWrittenEvent(ProductDefinition::ENTITY_NAME, [
+            $this->createUpdateResult($productId, [
+                'parentId' => null,
+            ], $oldParentId),
+        ], $context);
+
+        $productHelper = $this->createMock(ProductHelper::class);
+        $productHelper->method('loadOrderNumberMapping')->willReturn([
+            $productId => 'PRODUCT',
+            $oldParentId => 'OLD-PARENT',
+        ]);
+
+        $calls = [];
+        $listener = new ProductWrittenDeletedEvent(
+            $this->createRecordingEventsWriter($calls),
+            $productHelper,
+            $this->createMock(ConfigProvider::class),
+        );
+        $listener->onProductWritten($event);
+
+        // The product is synced as a standalone product, and its old parent drops it from its payload.
+        self::assertSame([
+            [ProductDefinition::ENTITY_NAME, $productId, $context, 'PRODUCT'],
             [ProductDefinition::ENTITY_NAME, $oldParentId, $context, 'OLD-PARENT'],
         ], $calls);
     }
 
-    public function testBeforeDeleteIncludesParentWhenCalculationIsEnabled(): void
+    public function testBeforeDeleteQueuesTheDeletedVariantAndItsSurvivingParent(): void
     {
         $context = Context::createDefaultContext();
         $childId = Uuid::randomHex();
@@ -229,25 +296,23 @@ final class ProductWrittenDeletedEventTest extends TestCase
                 $parentId => 'PARENT',
             ]);
 
-        $configProvider = $this->createMock(ConfigProvider::class);
-        $configProvider->method('isEnabledCalculateParentStockFromVariants')->willReturn(true);
-        $accountProvider = $this->createMock(AccountProvider::class);
-        $accountProvider->method('all')->willReturn([
-            new Account('sales-channel-id', 'language-id', 'account', new KeyChain([])),
-        ]);
-
-        $eventsWriter = $this->createMock(EventsWriter::class);
-        $eventsWriter->expects($this->exactly(2))->method('writeEvent');
+        $calls = [];
+        $eventsWriter = $this->createRecordingEventsWriter($calls);
 
         $listener = new ProductWrittenDeletedEvent(
             $eventsWriter,
             $productHelper,
-            $configProvider,
-            $accountProvider,
+            $this->createMock(ConfigProvider::class),
         );
         $listener->beforeDelete($event);
         self::assertInstanceOf(Closure::class, $capturedSuccessCallback);
         $capturedSuccessCallback();
+
+        // The variant keeps its own id and number, so its Nosto product can be deleted.
+        self::assertSame([
+            [ProductDefinition::ENTITY_NAME, $childId, $context, 'CHILD'],
+            [ProductDefinition::ENTITY_NAME, $parentId, $context, 'PARENT'],
+        ], $calls);
     }
 
     public function testBeforeDeleteSkipsChangelogLookupWhenNoProductsAreDeleted(): void
@@ -267,7 +332,6 @@ final class ProductWrittenDeletedEventTest extends TestCase
             $eventsWriter,
             $productHelper,
             $this->createMock(ConfigProvider::class),
-            $this->createMock(AccountProvider::class),
         );
 
         $listener->beforeDelete($event);
@@ -300,7 +364,6 @@ final class ProductWrittenDeletedEventTest extends TestCase
             $this->createMock(EventsWriter::class),
             $this->createMock(ProductHelper::class),
             $configProvider,
-            $this->createMock(AccountProvider::class),
         );
 
         $listener->onResponse($event);
@@ -309,5 +372,49 @@ final class ProductWrittenDeletedEventTest extends TestCase
         self::assertSame(['Accept-Language', 'Cookie'], $response->getVary());
         self::assertSame(300, $response->getMaxAge());
         self::assertSame(300, $response->getTtl());
+    }
+
+    /**
+     * @param array<string, mixed> $payload
+     */
+    private function createUpdateResult(string $productId, array $payload, ?string $storedParentId): EntityWriteResult
+    {
+        return new EntityWriteResult(
+            $productId,
+            $payload,
+            ProductDefinition::ENTITY_NAME,
+            EntityWriteResult::OPERATION_UPDATE,
+            new EntityExistence(
+                ProductDefinition::ENTITY_NAME,
+                [
+                    'id' => $productId,
+                ],
+                true,
+                true,
+                true,
+                [
+                    'parent_id' => $storedParentId === null ? null : Uuid::fromHexToBytes($storedParentId),
+                ],
+            ),
+        );
+    }
+
+    /**
+     * @param list<array{string, string, Context, ?string}> $calls
+     */
+    private function createRecordingEventsWriter(array &$calls): EventsWriter
+    {
+        $eventsWriter = $this->createMock(EventsWriter::class);
+        $eventsWriter->method('writeEvent')
+            ->willReturnCallback(static function (
+                string $entityName,
+                string $entityId,
+                Context $callContext,
+                ?string $productNumber = null,
+            ) use (&$calls): void {
+                $calls[] = [$entityName, $entityId, $callContext, $productNumber];
+            });
+
+        return $eventsWriter;
     }
 }

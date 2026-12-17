@@ -55,7 +55,7 @@ class AffectedCategoryProductsSyncHandler implements JobHandlerInterface
         $ids = $result->getIds();
         $children = 0;
         foreach ($accounts as $account) {
-            $mapping = $this->productHelper->loadOrderNumberMapping($ids, $context);
+            $mapping = $this->productHelper->loadParentOrderNumberMapping($ids, $context);
             if ($mapping === []) {
                 break;
             }

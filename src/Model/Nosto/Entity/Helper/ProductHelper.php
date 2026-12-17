@@ -14,13 +14,11 @@ use Nosto\NostoIntegration\Model\Nosto\Entity\Product\Event\ProductReloadCriteri
 use Nosto\NostoIntegration\Model\Nosto\Entity\Product\PartialProduct;
 use Nosto\NostoIntegration\Model\Nosto\Entity\Product\PartialProductConverter;
 use Nosto\NostoIntegration\Model\Nosto\Entity\Product\ProductFieldSets;
-use Nosto\NostoIntegration\Search\Response\GraphQL\Filter\LabelTextFilter;
-use Nosto\NostoIntegration\Search\Response\GraphQL\Filter\RangeSliderFilter;
-use Nosto\NostoIntegration\Search\Response\GraphQL\Filter\Values\FilterValue;
-use Nosto\NostoIntegration\Search\Response\GraphQL\Filter\Values\FilterVisual;
+use Nosto\NostoIntegration\Search\Response\GraphQL\GraphQLResponseParser;
 use Nosto\NostoIntegration\Struct\FiltersExtension;
 use Nosto\NostoIntegration\Struct\IdToFieldMapping;
 use Nosto\NostoIntegration\Utils\NostoCriteriaFactory;
+use Nosto\Result\Graphql\Search\SearchResult;
 use Psr\Log\LoggerInterface;
 use Shopware\Core\Checkout\Cart\Price\Struct\CalculatedPrice;
 use Shopware\Core\Content\Product\ProductEntity;
@@ -95,55 +93,24 @@ class ProductHelper implements ResetInterface
 
     public static function convertJsonToFilter(string $filters): FiltersExtension
     {
-        $filtersExtension = new FiltersExtension();
-
         $jsonString = $filters;
         if (function_exists('gzuncompress')) {
-            $compressed = base64_decode($filters);
-            $jsonString = gzuncompress($compressed);
-        }
-
-        $parsed = json_decode($jsonString, true);
-
-        $facets = $parsed['data']['search']['products']['facets'] ?? [];
-
-        foreach ($facets as $facet) {
-            $id = $facet['id'];
-            $name = $facet['name'];
-            $field = $facet['field'];
-            $type = $facet['type'];
-
-            if ($type === 'stats') {
-                $min = $facet['min'] ?? 0;
-                $max = $facet['max'] ?? 0;
-
-                $filter = new RangeSliderFilter($id, $name, $field, $min, $max);
-            } elseif ($type === 'terms') {
-                $filter = new LabelTextFilter($id, $name, $field);
-
-                foreach ($facet['data'] as $item) {
-                    $value = $item['value'];
-                    $visual = isset($item['visual']) && is_array($item['visual']) ? $item['visual'] : null;
-                    $filterValue = new FilterValue(
-                        $value,
-                        $value,
-                        isset($item['count']) ? (int) $item['count'] : null,
-                        $item['selected'] ?? null,
-                        $visual ? new FilterVisual(
-                            $visual['type'] ?? null,
-                            $visual['value'] ?? null,
-                        ) : null,
-                    );
-                    $filter->addValue($filterValue);
+            $compressed = base64_decode($filters, true);
+            if ($compressed !== false) {
+                $uncompressed = gzuncompress($compressed);
+                if ($uncompressed !== false) {
+                    $jsonString = $uncompressed;
                 }
-            } else {
-                continue;
             }
-
-            $filtersExtension->addFilter($filter);
         }
 
-        return $filtersExtension;
+        $response = json_decode($jsonString, false, 512, JSON_THROW_ON_ERROR);
+        $search = $response->data->search ?? null;
+        if (!$search instanceof \stdClass) {
+            throw new \UnexpectedValueException('Stored filter payload does not contain a search response.');
+        }
+
+        return (new GraphQLResponseParser(new SearchResult($search)))->getFiltersExtension();
     }
 
     public function getReviewsCount(
@@ -391,6 +358,70 @@ class ProductHelper implements ResetInterface
         $this->eventDispatcher->dispatch(new ProductLoadExistingCriteriaEvent($criteria, $context));
 
         return new RepositoryIterator($this->productRepository, $context->getContext(), $criteria);
+    }
+
+    /**
+     * Maps products to their parent, or to themselves without one, and loads the numbers of those.
+     *
+     * @param string[] $ids
+     *
+     * @return array<string, string> parent id => parent product number
+     */
+    public function loadParentOrderNumberMapping(array $ids, Context $context): array
+    {
+        if ($ids === []) {
+            return [];
+        }
+
+        /** @var list<string> $parentIds */
+        $parentIds = $this->connection->fetchFirstColumn(
+            'SELECT DISTINCT LOWER(HEX(COALESCE(`parent_id`, `id`)))
+             FROM `product`
+             WHERE `id` IN (:ids) AND `version_id` = :versionId',
+            [
+                'ids' => Uuid::fromHexToBytesList($ids),
+                'versionId' => Uuid::fromHexToBytes($context->getVersionId()),
+            ],
+            [
+                'ids' => ArrayParameterType::BINARY,
+            ],
+        );
+
+        return $this->loadOrderNumberMapping($parentIds, $context);
+    }
+
+    /**
+     * @param string[] $productNumbers
+     *
+     * @return array<string, list<string>> product number => ids of the products that use it
+     */
+    public function loadProductIdsByNumber(array $productNumbers, Context $context): array
+    {
+        if ($productNumbers === []) {
+            return [];
+        }
+
+        $rows = $this->connection->executeQuery(
+            'SELECT LOWER(HEX(`id`)) AS id, `product_number` AS productNumber
+             FROM `product`
+             WHERE `product_number` IN (:productNumbers) AND `version_id` = :versionId',
+            [
+                'productNumbers' => array_values(array_unique($productNumbers)),
+                'versionId' => Uuid::fromHexToBytes($context->getVersionId()),
+            ],
+            [
+                'productNumbers' => ArrayParameterType::STRING,
+            ],
+        )->fetchAllAssociative();
+
+        $owners = [];
+        foreach ($rows as $row) {
+            if (is_string($row['id'] ?? null) && is_string($row['productNumber'] ?? null)) {
+                $owners[$row['productNumber']][] = $row['id'];
+            }
+        }
+
+        return $owners;
     }
 
     /**

@@ -16,6 +16,7 @@ use Nosto\NostoIntegration\Entity\Changelog\ChangelogEntity;
 use Nosto\NostoIntegration\Model\ConfigProvider;
 use Nosto\NostoIntegration\Model\Nosto\Account\Provider as AccountProvider;
 use Nosto\NostoIntegration\Model\Nosto\Entity\Helper\ProductHelper;
+use Nosto\NostoIntegration\Service\ChangelogClaimService;
 use Nosto\NostoIntegration\Utils\NostoCriteriaFactory;
 use Nosto\Scheduler\Model\Job\{
     GeneratingHandlerInterface,
@@ -55,6 +56,7 @@ class EntityChangelogSyncHandler implements JobHandlerInterface, GeneratingHandl
         private readonly AccountProvider $accountProvider,
         private readonly ProductHelper $productHelper,
         private readonly LoggerInterface $logger,
+        private readonly ChangelogClaimService $changelogClaimService,
     ) {
     }
 
@@ -130,7 +132,7 @@ class EntityChangelogSyncHandler implements JobHandlerInterface, GeneratingHandl
             ));
 
             return 1;
-        });
+        }, $parentJobId);
     }
 
     private function processEventBatches(
@@ -138,6 +140,7 @@ class EntityChangelogSyncHandler implements JobHandlerInterface, GeneratingHandl
         string $entityType,
         string $metricPrefix,
         callable $processCallback,
+        string $jobId,
     ): int {
         $shouldLogExtra = $this->shouldLogExtra();
         $batchIndex = 0;
@@ -146,13 +149,23 @@ class EntityChangelogSyncHandler implements JobHandlerInterface, GeneratingHandl
         $scheduledChildCount = 0;
         $iteratorStartedAt = $shouldLogExtra ? microtime(true) : null;
         $previousRowIds = null;
+        $previousBatchSize = 0;
+        $previousBatchDeleted = 0;
 
-        // Each batch takes the oldest pending rows and removes exactly those rows once handled, so
-        // the next batch is always at the start of the result set. Paginating with an offset here
+        $this->changelogClaimService->releaseFinishedJobClaims($entityType, $jobId);
+
+        // Each batch claims the oldest pending rows, schedules them and removes exactly those rows,
+        // so the next batch is always at the start of the result set. Paginating with an offset here
         // would skip one batch for every batch handled. Rows are collapsed per entity for the
         // payload, so an entity written several times within a batch is scheduled once.
-        while (($events = $this->fetchOldestEventBatch($entityType, $context))->count() > 0) {
+        //
+        // Rows are claimed before their sync is dispatched: a worker can load the data as soon as
+        // the sync is dispatched, so a change written after that needs a row of its own instead of
+        // relying on one that is about to be deleted.
+        $heldRowsDrained = false;
+        while (($events = $this->nextEventBatch($entityType, $jobId, $context, $heldRowsDrained))->count() > 0) {
             if ($batchIndex >= self::MAX_BATCHES_PER_RUN) {
+                $this->changelogClaimService->release($entityType, $jobId);
                 $this->logger->warning(
                     'Nosto: changelog run reached its batch limit, the rest is left for the next run.',
                     [
@@ -168,18 +181,31 @@ class EntityChangelogSyncHandler implements JobHandlerInterface, GeneratingHandl
             $rowIds = array_values($events->getIds());
 
             // Safety net: every row read is deleted, so a row can only reappear in the next batch
-            // if its delete did not take effect. Comparing whole batches would miss a single stuck
-            // row while the rest of the batch keeps changing under concurrent writes.
+            // if another run released it before the delete and this job claimed it again, or if its
+            // delete did not take effect. Comparing whole batches would miss a single stuck row while
+            // the rest of the batch keeps changing under concurrent writes.
             $repeated = $previousRowIds === null ? [] : array_intersect($rowIds, $previousRowIds);
             if ($repeated !== []) {
-                $this->logger->error(
-                    'Nosto: changelog rows were still present after deletion, aborting to avoid an endless loop.',
-                    [
-                        'entity_type' => $entityType,
-                        'batch_size' => count($rowIds),
-                        'repeated_rows' => count($repeated),
-                    ],
-                );
+                $logContext = [
+                    'entity_type' => $entityType,
+                    'batch_size' => count($rowIds),
+                    'repeated_rows' => count($repeated),
+                    'previous_batch_size' => $previousBatchSize,
+                    'previous_batch_deleted' => $previousBatchDeleted,
+                ];
+                // A short delete means another run released some of the previous batch's rows.
+                if ($previousBatchDeleted === $previousBatchSize) {
+                    $this->logger->error(
+                        'Nosto: changelog rows were still present after deletion, aborting to avoid an endless loop.',
+                        $logContext,
+                    );
+                } else {
+                    $this->logger->warning(
+                        'Nosto: changelog rows were released by another run, leaving them for the next run.',
+                        $logContext,
+                    );
+                }
+                $this->changelogClaimService->release($entityType, $jobId);
 
                 break;
             }
@@ -195,9 +221,18 @@ class EntityChangelogSyncHandler implements JobHandlerInterface, GeneratingHandl
             $eventCount += $batchEventCount;
             $payloadCount += $batchPayloadCount;
 
-            $scheduledChildCount += $processCallback($ids);
+            try {
+                $scheduledChildCount += $processCallback($ids);
+            } catch (\Throwable $e) {
+                // Hand the rows back, so the next run schedules what this one could not.
+                $this->changelogClaimService->release($entityType, $jobId);
+
+                throw $e;
+            }
+
             $deleteStartedAt = $shouldLogExtra ? microtime(true) : null;
-            $this->deleteEvents($rowIds, $context);
+            $previousBatchSize = count($rowIds);
+            $previousBatchDeleted = $this->deleteEvents($rowIds, $jobId);
 
             if ($shouldLogExtra && $deleteStartedAt !== null) {
                 $this->logDuration(
@@ -243,7 +278,33 @@ class EntityChangelogSyncHandler implements JobHandlerInterface, GeneratingHandl
     }
 
     /**
-     * Reads the oldest pending rows of one entity type.
+     * Returns the next batch of rows this job holds, claiming the oldest pending rows when it holds none.
+     */
+    private function nextEventBatch(
+        string $entityType,
+        string $jobId,
+        Context $context,
+        bool &$heldRowsDrained,
+    ): EntityCollection {
+        // Rows the job already holds, e.g. from before its message was redelivered, are handled before
+        // new ones are claimed, so a job that keeps crashing never holds more than one batch. Once they
+        // are gone, every batch is claimed and then fully read, so the job holds nothing in between.
+        if (!$heldRowsDrained) {
+            $events = $this->fetchHeldEventBatch($entityType, $jobId, $context);
+            if ($events->count() > 0) {
+                return $events;
+            }
+
+            $heldRowsDrained = true;
+        }
+
+        $this->changelogClaimService->claimBatch($entityType, $jobId, self::BATCH_SIZE);
+
+        return $this->fetchHeldEventBatch($entityType, $jobId, $context);
+    }
+
+    /**
+     * Reads the oldest rows of one entity type that this job holds.
      *
      * Ordering is by primary key rather than by createdAt. Shopware generates UUIDv7, whose leading
      * bits are a millisecond timestamp, so the key is already in creation order - at a finer
@@ -251,10 +312,11 @@ class EntityChangelogSyncHandler implements JobHandlerInterface, GeneratingHandl
      * primary key to every secondary index, so the existing entity_type index serves this ordering
      * without a filesort.
      */
-    private function fetchOldestEventBatch(string $entityType, Context $context): EntityCollection
+    private function fetchHeldEventBatch(string $entityType, string $jobId, Context $context): EntityCollection
     {
         $criteria = NostoCriteriaFactory::create('product_sync.changelog.batch');
         $criteria->addFilter(new EqualsFilter('entityType', $entityType));
+        $criteria->addFilter(new EqualsFilter('claimedByJobId', $jobId));
         $criteria->addSorting(new FieldSorting('id', FieldSorting::ASCENDING));
         $criteria->setLimit(self::BATCH_SIZE);
 
@@ -294,28 +356,22 @@ class EntityChangelogSyncHandler implements JobHandlerInterface, GeneratingHandl
     }
 
     /**
-     * Removes exactly the rows that were read.
+     * Removes exactly the rows that were read, and only while this job still holds them.
      *
      * Deleting by entity id instead would also remove rows written after the read - losing changes
      * no later run would pick up - and would discard newer product numbers held by rows this batch
      * did not see. Bounding that by a MAX(id) watermark is not safe either: UUIDv7 carries the
      * writing host's clock, so a row written mid-run on a host running behind can sort below the
-     * watermark and be deleted unprocessed.
+     * watermark and be deleted unprocessed. A row another run released in the meantime is kept,
+     * because a change written since may rely on it.
      *
      * @param list<string> $rowIds
+     *
+     * @return int the number of rows deleted
      */
-    private function deleteEvents(array $rowIds, Context $context): void
+    private function deleteEvents(array $rowIds, string $jobId): int
     {
-        if ($rowIds === []) {
-            return;
-        }
-
-        $this->entityChangelogRepository->delete(
-            array_map(static fn (string $id): array => [
-                'id' => $id,
-            ], $rowIds),
-            $context,
-        );
+        return $this->changelogClaimService->deleteClaimed($rowIds, $jobId);
     }
 
     private function processNewOrderEvents(Context $context, JobResult $result, string $parentJobId): int
@@ -342,7 +398,7 @@ class EntityChangelogSyncHandler implements JobHandlerInterface, GeneratingHandl
             ));
 
             return 1;
-        });
+        }, $parentJobId);
     }
 
     private function processUpdatedOrderEvents(Context $context, JobResult $result, string $parentJobId): int
@@ -369,7 +425,7 @@ class EntityChangelogSyncHandler implements JobHandlerInterface, GeneratingHandl
             ));
 
             return 1;
-        });
+        }, $parentJobId);
     }
 
     private function processProductEvents(Context $context, JobResult $result, string $parentJobId): int
@@ -384,6 +440,7 @@ class EntityChangelogSyncHandler implements JobHandlerInterface, GeneratingHandl
         ): int {
             $accountCount = 0;
             foreach ($this->accountProvider->all($context) as $account) {
+                // A variant is queued as itself when it moved to another parent, see ProductWrittenDeletedEvent.
                 $jobMessage = new ProductSyncMessage(
                     Uuid::randomHex(),
                     $parentJobId,
@@ -392,6 +449,7 @@ class EntityChangelogSyncHandler implements JobHandlerInterface, GeneratingHandl
                     null,
                     $account->getChannelId(),
                     $account->getLanguageId(),
+                    deleteVariantsOfExcludedParents: true,
                 );
                 $this->jobScheduler->schedule($jobMessage);
                 ++$accountCount;
@@ -406,7 +464,7 @@ class EntityChangelogSyncHandler implements JobHandlerInterface, GeneratingHandl
             ));
 
             return $accountCount;
-        });
+        }, $parentJobId);
     }
 
     private function processCategoryEvents(Context $context, JobResult $result, string $parentJobId): int
@@ -426,7 +484,7 @@ class EntityChangelogSyncHandler implements JobHandlerInterface, GeneratingHandl
             ));
 
             return 1;
-        });
+        }, $parentJobId);
     }
 
     private function processDynamicCategoryProductStreamEvents(
@@ -434,7 +492,6 @@ class EntityChangelogSyncHandler implements JobHandlerInterface, GeneratingHandl
         JobResult $result,
         string $parentJobId,
     ): int {
-        $processedProductStreamIds = [];
         $streamCount = 0;
         $scheduledJobCount = 0;
         $type = EventsWriter::DYNAMIC_CATEGORY_PRODUCT_STREAM_ENTITY_NAME;
@@ -445,27 +502,18 @@ class EntityChangelogSyncHandler implements JobHandlerInterface, GeneratingHandl
             function (array $productStreamIds) use (
                 $context,
                 $parentJobId,
-                &$processedProductStreamIds,
                 &$scheduledJobCount,
                 &$streamCount,
             ): int {
-                $newProductStreamIds = [];
-                foreach ($productStreamIds as $productStreamId) {
-                    if (isset($processedProductStreamIds[$productStreamId])) {
-                        continue;
-                    }
-
-                    $processedProductStreamIds[$productStreamId] = true;
-                    $newProductStreamIds[] = $productStreamId;
-                }
-
-                $streamCount += count($newProductStreamIds);
-                if ($newProductStreamIds === []) {
+                // A stream seen again in a later batch of this run is synced again: its row was written
+                // after the earlier sync was dispatched, so that sync may have loaded older data.
+                $streamCount += count($productStreamIds);
+                if ($productStreamIds === []) {
                     return 0;
                 }
 
                 $batchJobCount = 0;
-                foreach ($newProductStreamIds as $productStreamId) {
+                foreach ($productStreamIds as $productStreamId) {
                     $this->jobScheduler->schedule(new AffectedCategoryProductsSyncMessage(
                         Uuid::randomHex(),
                         $parentJobId,
@@ -480,6 +528,7 @@ class EntityChangelogSyncHandler implements JobHandlerInterface, GeneratingHandl
 
                 return $batchJobCount;
             },
+            $parentJobId,
         );
 
         if ($streamCount > 0) {
@@ -576,7 +625,7 @@ class EntityChangelogSyncHandler implements JobHandlerInterface, GeneratingHandl
             ));
 
             return 1;
-        });
+        }, $parentJobId);
     }
 
     private function shouldLogExtra(): bool
