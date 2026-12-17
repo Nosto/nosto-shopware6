@@ -592,6 +592,7 @@ class EntityChangelogSyncHandler implements JobHandlerInterface, GeneratingHandl
 
                 return $batchJobCount;
             },
+            $parentJobId,
         );
 
         if ($categoryCount > 0) {

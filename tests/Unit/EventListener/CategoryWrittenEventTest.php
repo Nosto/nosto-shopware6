@@ -93,10 +93,11 @@ final class CategoryWrittenEventTest extends TestCase
 
         self::assertSame([
             [EventsWriter::DYNAMIC_CATEGORY_PRODUCT_STREAM_ENTITY_NAME, $previousStreamId, $context],
+            [EventsWriter::CATEGORY_PRODUCT_ASSIGNMENT_ENTITY_NAME, $categoryId, $context],
         ], $calls);
     }
 
-    public function testDeduplicatesUnchangedStreamWhenCategoryMoves(): void
+    public function testDoesNotQueueAnUnchangedCategoryAsAMove(): void
     {
         $context = Context::createDefaultContext();
         $categoryId = Uuid::randomHex();
@@ -114,12 +115,10 @@ final class CategoryWrittenEventTest extends TestCase
         self::assertNotNull($success);
         $success();
 
-        self::assertSame([
-            [EventsWriter::DYNAMIC_CATEGORY_PRODUCT_STREAM_ENTITY_NAME, $streamId, $context],
-        ], $calls);
+        self::assertSame([], $calls);
     }
 
-    public function testWritesDescendantDynamicStreamsWhenCategoryMoves(): void
+    public function testDoesNotQueueDescendantsWhenParentWasOnlyResubmitted(): void
     {
         $context = Context::createDefaultContext();
         $categoryId = Uuid::randomHex();
@@ -139,7 +138,7 @@ final class CategoryWrittenEventTest extends TestCase
 
         $searchIndex = 0;
         $repository = $this->createMock(EntityRepository::class);
-        $repository->expects(self::exactly(4))->method('search')->willReturnCallback(
+        $repository->expects(self::exactly(2))->method('search')->willReturnCallback(
             function (Criteria $criteria, Context $callContext) use (
                 &$searchIndex,
                 $categoryId,
@@ -182,12 +181,10 @@ final class CategoryWrittenEventTest extends TestCase
         self::assertNotNull($success);
         $success();
 
-        self::assertSame([
-            [EventsWriter::DYNAMIC_CATEGORY_PRODUCT_STREAM_ENTITY_NAME, $descendantStreamId, $context],
-        ], $calls);
+        self::assertSame([], $calls);
     }
 
-    public function testWritesCategoryProductAssignmentEventWhenAssignmentTypeChanges(): void
+    public function testDoesNotWriteCategoryProductAssignmentEventWhenAssignmentTypeIsUnchanged(): void
     {
         $context = Context::createDefaultContext();
         $categoryId = Uuid::randomHex();
@@ -214,9 +211,7 @@ final class CategoryWrittenEventTest extends TestCase
         self::assertNotNull($success);
         $success();
 
-        self::assertSame([
-            [EventsWriter::CATEGORY_PRODUCT_ASSIGNMENT_ENTITY_NAME, $categoryId, $context],
-        ], $calls);
+        self::assertSame([], $calls);
     }
 
     /**
