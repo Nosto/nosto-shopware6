@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Nosto\NostoIntegration\Async;
 
+use Doctrine\DBAL\Connection;
 use Nosto\NostoIntegration\Utils\NostoCriteriaFactory;
 use Shopware\Core\Framework\Context;
 use Shopware\Core\Framework\DataAbstractionLayer\EntityRepository;
@@ -27,18 +28,16 @@ class EventsWriter
 
     public function __construct(
         private readonly EntityRepository $changelogRepository,
+        private readonly Connection $connection,
     ) {
     }
 
     public function writeEvent(string $name, string $id, Context $context, ?string $productNumber = null): void
     {
-        $criteria = NostoCriteriaFactory::create('events_writer.find_existing_event')
-            ->addFilter(new EqualsFilter('entityId', $id))
-            ->addFilter(new EqualsFilter('productNumber', $productNumber))
-            ->addFilter(new EqualsFilter('entityType', $name))
-            ->setLimit(1);
-
-        if ($this->changelogRepository->searchIds($criteria, $context)->firstId()) {
+        // Inside a transaction (an import, or a delete) the change is not visible to other connections
+        // yet: a sync could claim a pending row and load older data before it commits. A row of its own
+        // commits together with the change instead.
+        if (!$this->connection->isTransactionActive() && $this->hasPendingEvent($name, $id, $context, $productNumber)) {
             return;
         }
 
@@ -47,5 +46,18 @@ class EventsWriter
             'entityId' => $id,
             'productNumber' => $productNumber,
         ]], $context);
+    }
+
+    private function hasPendingEvent(string $name, string $id, Context $context, ?string $productNumber): bool
+    {
+        // A claimed row's sync may already have loaded older data, so only an unclaimed row covers the change.
+        $criteria = NostoCriteriaFactory::create('events_writer.find_existing_event')
+            ->addFilter(new EqualsFilter('entityId', $id))
+            ->addFilter(new EqualsFilter('productNumber', $productNumber))
+            ->addFilter(new EqualsFilter('entityType', $name))
+            ->addFilter(new EqualsFilter('claimedByJobId', null))
+            ->setLimit(1);
+
+        return $this->changelogRepository->searchIds($criteria, $context)->firstId() !== null;
     }
 }

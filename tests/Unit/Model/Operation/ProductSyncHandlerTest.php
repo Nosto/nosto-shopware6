@@ -329,6 +329,116 @@ final class ProductSyncHandlerTest extends TestCase
     }
 
     /**
+     * A variant moved to a parent this account's sync excludes, e.g. an inactive one, keeps the Nosto
+     * product it had under its old parent unless it is deleted. A variant of a synced parent is left to
+     * that parent's sync.
+     */
+    public function testDoOperationDeletesRequestedVariantsWhoseParentIsExcluded(): void
+    {
+        $context = $this->createMock(SalesChannelContext::class);
+
+        $existingProducts = $this->createMock(EntitySearchResult::class);
+        $existingProducts->method('getElements')->willReturn([
+            'moved-variant-id' => $this->productEntity('moved-variant-id', 'excluded-parent-id'),
+            'other-variant-id' => $this->productEntity('other-variant-id', 'synced-parent-id'),
+            'synced-parent-id' => $this->productEntity('synced-parent-id', null),
+        ]);
+        $existingProductsIterator = $this->createMock(RepositoryIterator::class);
+        $existingProductsIterator->method('fetch')->willReturnOnConsecutiveCalls($existingProducts, null);
+
+        // Only the synced parent passes this account's filters.
+        $parents = $this->createMock(EntitySearchResult::class);
+        $parents->method('getEntities')->willReturn(new EntityCollection([
+            new PartialEntity([
+                'id' => 'synced-parent-id',
+            ]),
+        ]));
+        $parentProductsIterator = $this->createMock(RepositoryIterator::class);
+        $parentProductsIterator->method('fetch')->willReturnOnConsecutiveCalls($parents, null);
+
+        $productHelper = $this->createMock(ProductHelper::class);
+        $productHelper->method('getProductsIterator')->willReturn($existingProductsIterator);
+        $productHelper->method('loadExistingParentProducts')->willReturn($parentProductsIterator);
+
+        $handler = $this->createHandler(productHelper: $productHelper);
+        $handler->skipUpsertOperation = true;
+
+        $handler->doOperationPublic(
+            new Account('sales-channel-id', 'language-id', 'account', new KeyChain([])),
+            $context,
+            [
+                'moved-variant-id' => 'SW-MOVED',
+                'other-variant-id' => 'SW-OTHER',
+                'synced-parent-id' => 'SW-PARENT',
+                'deleted-product-id' => 'SW-DELETED',
+            ],
+        );
+
+        self::assertSame(['deleted-product-id', 'moved-variant-id'], $handler->deletedProductIds);
+    }
+
+    /**
+     * With product numbers as identifiers, a replacement product may take over a deleted product's
+     * number, possibly upserted in the same batch. Deleting the number would remove the replacement.
+     */
+    public function testDeletesSkipProductNumbersNowUsedByAnotherProduct(): void
+    {
+        $context = Context::createDefaultContext();
+        $salesChannelContext = $this->createMock(SalesChannelContext::class);
+        $salesChannelContext->method('getContext')->willReturn($context);
+
+        $configProvider = $this->createMock(ConfigProvider::class);
+        $configProvider->method('getProductIdentifier')->willReturn(ProductIdentifierOptions::PRODUCT_NUMBER);
+
+        $productHelper = $this->createMock(ProductHelper::class);
+        $productHelper->expects($this->once())
+            ->method('loadProductIdsByNumber')
+            ->with(['SW-REUSED', 'SW-FREE', 'SW-OWN'], $context)
+            ->willReturn([
+                'SW-REUSED' => ['replacement-id'],
+                'SW-OWN' => ['moved-variant-id'],
+            ]);
+
+        $handler = $this->createHandler(configProvider: $configProvider, productHelper: $productHelper);
+        $method = new ReflectionMethod(ProductSyncHandler::class, 'withoutReusedProductNumbers');
+
+        self::assertSame(
+            ['deleted-product-id', 'moved-variant-id', 'unmapped-id'],
+            $method->invoke($handler, $salesChannelContext, [
+                'reused-product-id',
+                'deleted-product-id',
+                'moved-variant-id',
+                'unmapped-id',
+            ], [
+                'reused-product-id' => 'SW-REUSED',
+                'deleted-product-id' => 'SW-FREE',
+                'moved-variant-id' => 'SW-OWN',
+            ]),
+        );
+    }
+
+    public function testDeletesByProductIdSkipTheProductNumberCheck(): void
+    {
+        $configProvider = $this->createMock(ConfigProvider::class);
+        $configProvider->method('getProductIdentifier')->willReturn(ProductIdentifierOptions::PRODUCT_ID);
+
+        $productHelper = $this->createMock(ProductHelper::class);
+        $productHelper->expects($this->never())->method('loadProductIdsByNumber');
+
+        $handler = $this->createHandler(configProvider: $configProvider, productHelper: $productHelper);
+        $method = new ReflectionMethod(ProductSyncHandler::class, 'withoutReusedProductNumbers');
+
+        self::assertSame(['product-id'], $method->invoke(
+            $handler,
+            $this->createMock(SalesChannelContext::class),
+            ['product-id'],
+            [
+                'product-id' => 'SW-1',
+            ],
+        ));
+    }
+
+    /**
      * @return iterable<string, array{0: string|null, 1: string|null, 2: string|null, 3: string}>
      */
     public static function provideValidateProductWarnings(): iterable
@@ -353,6 +463,15 @@ final class ProductSyncHandlerTest extends TestCase
             'https://cdn.example.test/product/example.jpg',
             'Product name is empty, ignoring upsert for product with number. SWDEMO10002',
         ];
+    }
+
+    private function productEntity(string $id, ?string $parentId): ProductEntity
+    {
+        $product = new ProductEntity();
+        $product->setId($id);
+        $product->setParentId($parentId);
+
+        return $product;
     }
 
     private function createHandler(

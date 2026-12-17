@@ -394,6 +394,40 @@ class ProductHelper implements ResetInterface
     }
 
     /**
+     * @param string[] $productNumbers
+     *
+     * @return array<string, list<string>> product number => ids of the products that use it
+     */
+    public function loadProductIdsByNumber(array $productNumbers, Context $context): array
+    {
+        if ($productNumbers === []) {
+            return [];
+        }
+
+        $rows = $this->connection->executeQuery(
+            'SELECT LOWER(HEX(`id`)) AS id, `product_number` AS productNumber
+             FROM `product`
+             WHERE `product_number` IN (:productNumbers) AND `version_id` = :versionId',
+            [
+                'productNumbers' => array_values(array_unique($productNumbers)),
+                'versionId' => Uuid::fromHexToBytes($context->getVersionId()),
+            ],
+            [
+                'productNumbers' => ArrayParameterType::STRING,
+            ],
+        )->fetchAllAssociative();
+
+        $owners = [];
+        foreach ($rows as $row) {
+            if (is_string($row['id'] ?? null) && is_string($row['productNumber'] ?? null)) {
+                $owners[$row['productNumber']][] = $row['id'];
+            }
+        }
+
+        return $owners;
+    }
+
+    /**
      * @param array<string> $ids
      * @return array<string, string>
      */
