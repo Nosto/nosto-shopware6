@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Nosto\NostoIntegration\Tests\Unit\Model\Operation;
 
+use Nosto\NostoIntegration\Async\AffectedCategoryProductsSyncMessage;
 use Nosto\NostoIntegration\Async\CategorySyncMessage;
 use Nosto\NostoIntegration\Async\EntityChangelogSyncMessage;
 use Nosto\NostoIntegration\Async\EventsWriter;
@@ -162,11 +163,7 @@ final class EntityChangelogSyncHandlerTest extends TestCase
         );
 
         $productHelper = $this->createMock(ProductHelper::class);
-        $productHelper->expects(self::exactly(2))
-            ->method('loadParentOrderNumberMapping')
-            ->willReturnCallback(static fn (array $productIds): array => [
-                $productIds[0] => $productIds[0] === $firstProductId ? 'SW-1' : 'SW-2',
-            ]);
+        $productHelper->expects(self::never())->method('loadParentOrderNumberMapping');
 
         $scheduled = [];
         $handler = $this->handler(
@@ -179,22 +176,16 @@ final class EntityChangelogSyncHandlerTest extends TestCase
 
         $result = $handler->execute($message);
 
-        self::assertCount(2, $scheduled);
-        self::assertInstanceOf(ProductSyncMessage::class, $scheduled[0]);
-        self::assertInstanceOf(ProductSyncMessage::class, $scheduled[1]);
+        self::assertCount(1, $scheduled);
+        self::assertInstanceOf(AffectedCategoryProductsSyncMessage::class, $scheduled[0]);
         self::assertSame($message->getJobId(), $scheduled[0]->getParentJobId());
-        self::assertSame($message->getJobId(), $scheduled[1]->getParentJobId());
-        self::assertSame([
-            $firstProductId => 'SW-1',
-        ], $scheduled[0]->getProductIds());
-        self::assertSame([
-            $secondProductId => 'SW-2',
-        ], $scheduled[1]->getProductIds());
+        self::assertSame(AffectedCategoryProductsSyncMessage::SOURCE_PRODUCT_STREAM, $scheduled[0]->getSourceType());
+        self::assertSame([$firstProductStreamId, $secondProductStreamId], $scheduled[0]->getSourceId());
         self::assertSame(
-            'Job with payload of 2 updated products from 2 dynamic product groups has been scheduled for 1 accounts.',
+            'Product discovery jobs for 2 dynamic product groups have been scheduled.',
             $result->getMessages()[0]->getMessage(),
         );
-        self::assertSame(2, $jobHelperRecorder->marks[1][1]);
+        self::assertSame(1, $jobHelperRecorder->marks[1][1]);
     }
 
     /**
@@ -259,22 +250,9 @@ final class EntityChangelogSyncHandlerTest extends TestCase
 
         $handler->execute($message);
 
-        self::assertSame(
-            [[
-                $parentId => 'SW-PARENT',
-            ], [
-                $parentId => 'SW-PARENT',
-            ]],
-            array_map(static fn (ProductSyncMessage $job): array => $job->getProductIds(), $scheduled),
-        );
-        // A product group's members are parents, so nothing of theirs needs the variant delete.
-        self::assertSame(
-            [false, false],
-            array_map(
-                static fn (ProductSyncMessage $job): bool => $job->isDeleteVariantsOfExcludedParents(),
-                $scheduled,
-            ),
-        );
+        self::assertCount(1, $scheduled);
+        self::assertInstanceOf(AffectedCategoryProductsSyncMessage::class, $scheduled[0]);
+        self::assertSame([$productStreamId], $scheduled[0]->getSourceId());
     }
 
     public function testExecuteDoesNotQueryDynamicCategoryProductsWithoutAccounts(): void
@@ -311,12 +289,14 @@ final class EntityChangelogSyncHandlerTest extends TestCase
 
         $result = $handler->execute($message);
 
-        self::assertSame([], $scheduled);
+        self::assertCount(1, $scheduled);
+        self::assertInstanceOf(AffectedCategoryProductsSyncMessage::class, $scheduled[0]);
+        self::assertSame([$productStreamId], $scheduled[0]->getSourceId());
         self::assertSame(
-            'Job with payload of 0 updated products from 1 dynamic product groups has been scheduled for 0 accounts.',
+            'Product discovery jobs for 1 dynamic product groups have been scheduled.',
             $result->getMessages()[0]->getMessage(),
         );
-        self::assertSame(0, $jobHelperRecorder->marks[1][1]);
+        self::assertSame(1, $jobHelperRecorder->marks[1][1]);
     }
 
     /**

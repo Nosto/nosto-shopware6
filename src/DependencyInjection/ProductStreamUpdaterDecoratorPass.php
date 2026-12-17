@@ -14,8 +14,8 @@ use Symfony\Component\DependencyInjection\ContainerBuilder;
 
 /**
  * Older Shopware 6.6 versions inject the concrete ProductStreamUpdater into ProductIndexer, so a
- * decorator would break the container. There the decorator is removed and dynamic product group rule
- * changes are not synced, as before.
+ * decorator would break the container. There the decorator is removed. On newer versions it waits until
+ * Shopware has updated the mapping and syncs only products whose membership changed.
  */
 class ProductStreamUpdaterDecoratorPass implements CompilerPassInterface
 {
@@ -29,11 +29,11 @@ class ProductStreamUpdaterDecoratorPass implements CompilerPassInterface
 
     public function process(ContainerBuilder $container): void
     {
-        if (!$this->indexerRequiresCoreUpdater()) {
+        if ($this->indexerRequiresCoreUpdater()) {
+            $container->removeDefinition(ProductStreamUpdater::class);
+
             return;
         }
-
-        $container->removeDefinition(ProductStreamUpdater::class);
     }
 
     private function indexerRequiresCoreUpdater(): bool
