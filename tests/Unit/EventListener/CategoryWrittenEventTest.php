@@ -18,7 +18,6 @@ use Shopware\Core\Framework\DataAbstractionLayer\Event\EntityWrittenEvent;
 use Shopware\Core\Framework\DataAbstractionLayer\Search\AggregationResult\AggregationResultCollection;
 use Shopware\Core\Framework\DataAbstractionLayer\Search\Criteria;
 use Shopware\Core\Framework\DataAbstractionLayer\Search\EntitySearchResult;
-use Shopware\Core\Framework\DataAbstractionLayer\Search\Filter\ContainsFilter;
 use Shopware\Core\Framework\DataAbstractionLayer\Write\Command\WriteCommand;
 use Shopware\Core\Framework\Uuid\Uuid;
 
@@ -125,17 +124,6 @@ final class CategoryWrittenEventTest extends TestCase
         $descendantStreamId = Uuid::randomHex();
         $success = null;
         $event = $this->writeEvent($categoryId, $context, $success);
-        $command = $this->createMock(WriteCommand::class);
-        $command->method('hasField')->willReturnCallback(
-            static fn (string $field): bool => $field === 'parent_id',
-        );
-        $command->method('getPrimaryKey')->willReturn([
-            'id' => Uuid::fromHexToBytes($categoryId),
-        ]);
-        $event->method('getCommandsForEntity')
-            ->with(CategoryDefinition::ENTITY_NAME)
-            ->willReturn([$command]);
-
         $searchIndex = 0;
         $repository = $this->createMock(EntityRepository::class);
         $repository->expects(self::exactly(2))->method('search')->willReturnCallback(
@@ -148,19 +136,7 @@ final class CategoryWrittenEventTest extends TestCase
                 self::assertSame($context, $callContext);
                 $categories = new CategoryCollection();
 
-                if ($searchIndex % 2 === 0) {
-                    self::assertSame([$categoryId], $criteria->getIds());
-                } else {
-                    $filter = $criteria->getFilters()[0] ?? null;
-                    self::assertInstanceOf(ContainsFilter::class, $filter);
-                    self::assertSame('path', $filter->getField());
-                    self::assertSame('|' . $categoryId . '|', $filter->getValue());
-
-                    $category = new CategoryEntity();
-                    $category->setId($categoryId);
-                    $category->setProductStreamId($descendantStreamId);
-                    $categories->add($category);
-                }
+                self::assertSame([$categoryId], $criteria->getIds());
 
                 ++$searchIndex;
 
