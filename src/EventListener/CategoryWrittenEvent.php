@@ -18,6 +18,7 @@ use Shopware\Core\Framework\DataAbstractionLayer\Search\Criteria;
 use Shopware\Core\Framework\DataAbstractionLayer\Search\Filter\ContainsFilter;
 use Shopware\Core\Framework\DataAbstractionLayer\Write\Command\UpdateCommand;
 use Shopware\Core\Framework\DataAbstractionLayer\Write\Command\WriteCommand;
+use Shopware\Core\Framework\DataAbstractionLayer\Write\Validation\PreWriteValidationEvent;
 use Shopware\Core\Framework\Uuid\Uuid;
 use Symfony\Component\EventDispatcher\EventSubscriberInterface;
 use Throwable;
@@ -45,6 +46,7 @@ class CategoryWrittenEvent implements EventSubscriberInterface
         return [
             CategoryEvents::CATEGORY_WRITTEN_EVENT => 'onCategoryWritten',
             EntityWriteEvent::class => 'beforeCategoryWrite',
+            PreWriteValidationEvent::class => 'requestProductAssignmentChangeSets',
         ];
     }
 
@@ -73,7 +75,6 @@ class CategoryWrittenEvent implements EventSubscriberInterface
             $previous = $this->loadSnapshots($categoryIds, $context);
             $movedCategoryIds = $this->getMovedCategoryIds($event);
             $previousDescendantStreamIds = $this->loadDescendantProductStreamIds($movedCategoryIds, $context);
-            $changedProductAssignmentCategoryIds = $this->getProductAssignmentChangedCategoryIds($event);
         } catch (Throwable $e) {
             $this->logException($e);
 
@@ -81,12 +82,12 @@ class CategoryWrittenEvent implements EventSubscriberInterface
         }
 
         $event->addSuccess(function () use (
+            $event,
             $categoryIds,
             $context,
             $previous,
             $movedCategoryIds,
             $previousDescendantStreamIds,
-            $changedProductAssignmentCategoryIds,
         ): void {
             try {
                 $currentDescendantStreamIds = $this->loadDescendantProductStreamIds($movedCategoryIds, $context);
@@ -104,7 +105,7 @@ class CategoryWrittenEvent implements EventSubscriberInterface
                     $context,
                 );
                 $this->writeEvents(
-                    $changedProductAssignmentCategoryIds,
+                    $this->getProductAssignmentChangedCategoryIds($event),
                     EventsWriter::CATEGORY_PRODUCT_ASSIGNMENT_ENTITY_NAME,
                     $context,
                 );
@@ -272,7 +273,22 @@ class CategoryWrittenEvent implements EventSubscriberInterface
      */
     private function getProductAssignmentChangedCategoryIds(EntityWriteEvent $event): array
     {
-        return $this->getCategoryIdsWithChangedField($event, 'product_assignment_type');
+        $categoryIds = [];
+        foreach ($event->getCommands() as $command) {
+            if ($command->getEntityName() !== CategoryDefinition::ENTITY_NAME
+                || !$this->hasAnyField($command, ['product_assignment_type'])
+                || ($command instanceof UpdateCommand && !$command->getChangeSet()?->hasChanged('product_assignment_type'))
+            ) {
+                continue;
+            }
+
+            $categoryId = $this->getPrimaryKeyValue($command, 'id');
+            if ($categoryId !== null) {
+                $categoryIds[$categoryId] = true;
+            }
+        }
+
+        return array_keys($categoryIds);
     }
 
     /**
@@ -296,6 +312,17 @@ class CategoryWrittenEvent implements EventSubscriberInterface
         }
 
         return array_keys($categoryIds);
+    }
+
+    public function requestProductAssignmentChangeSets(PreWriteValidationEvent $event): void
+    {
+        foreach ($event->getCommands() as $command) {
+            if ($command instanceof UpdateCommand
+                && $command->getEntityName() === CategoryDefinition::ENTITY_NAME
+                && $this->hasAnyField($command, ['product_assignment_type'])) {
+                $command->requestChangeSet();
+            }
+        }
     }
 
     private function writeEvents(array $ids, string $entityName, Context $context): void

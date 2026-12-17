@@ -12,13 +12,12 @@ use Nosto\NostoIntegration\Model\Nosto\Account\Provider as AccountProvider;
 use Nosto\NostoIntegration\Model\Nosto\Entity\Helper\ProductHelper;
 use Nosto\NostoIntegration\Model\Operation\AffectedCategoryProductsSyncHandler;
 use Nosto\NostoIntegration\Service\JobGenerationStateUpdater;
-use Nosto\NostoIntegration\Service\ProductStreamSnapshotStore;
 use Nosto\Scheduler\Model\JobScheduler;
 use PHPUnit\Framework\TestCase;
 use Shopware\Core\Framework\Context;
 use Shopware\Core\Framework\DataAbstractionLayer\EntityRepository;
 use Shopware\Core\Framework\DataAbstractionLayer\Search\Criteria;
-use Shopware\Core\Framework\DataAbstractionLayer\Search\Filter\EqualsFilter;
+use Shopware\Core\Framework\DataAbstractionLayer\Search\Filter\{EqualsAnyFilter, EqualsFilter};
 use Shopware\Core\Framework\DataAbstractionLayer\Search\IdSearchResult;
 use Shopware\Core\Framework\Uuid\Uuid;
 
@@ -27,14 +26,14 @@ final class AffectedCategoryProductsSyncHandlerTest extends TestCase
     public function testMovedCategoryStreamSchedulesOnePageAndContinuation(): void
     {
         $context = Context::createDefaultContext();
-        $streamId = Uuid::randomHex();
+        $streamIds = [Uuid::randomHex(), Uuid::randomHex()];
         $firstProductId = Uuid::randomHex();
         $secondProductId = Uuid::randomHex();
         $message = new AffectedCategoryProductsSyncMessage(
             Uuid::randomHex(),
             Uuid::randomHex(),
             AffectedCategoryProductsSyncMessage::SOURCE_PRODUCT_STREAM,
-            $streamId,
+            $streamIds,
             null,
             null,
             $context,
@@ -43,16 +42,16 @@ final class AffectedCategoryProductsSyncHandlerTest extends TestCase
         $productRepository->expects(self::once())->method('searchIds')->willReturnCallback(
             static function (Criteria $criteria, Context $callContext) use (
                 $context,
-                $streamId,
+                $streamIds,
                 $firstProductId,
                 $secondProductId,
             ): IdSearchResult {
                 self::assertSame($context, $callContext);
                 self::assertSame(2, $criteria->getLimit());
                 $filter = $criteria->getFilters()[0] ?? null;
-                self::assertInstanceOf(EqualsFilter::class, $filter);
+                self::assertInstanceOf(EqualsAnyFilter::class, $filter);
                 self::assertSame('streams.id', $filter->getField());
-                self::assertSame($streamId, $filter->getValue());
+                self::assertSame($streamIds, $filter->getValue());
 
                 return new IdSearchResult(2, [
                     $firstProductId => [
@@ -88,7 +87,7 @@ final class AffectedCategoryProductsSyncHandlerTest extends TestCase
         ], $scheduled[0]->getProductIds());
         self::assertInstanceOf(AffectedCategoryProductsSyncMessage::class, $scheduled[1]);
         self::assertSame($message->getParentJobId(), $scheduled[1]->getParentJobId());
-        self::assertSame($streamId, $scheduled[1]->getSourceId());
+        self::assertSame($streamIds, $scheduled[1]->getSourceId());
         self::assertSame(20, $scheduled[1]->getLastAutoIncrement());
     }
 
@@ -220,7 +219,6 @@ final class AffectedCategoryProductsSyncHandlerTest extends TestCase
             $productRepository,
             $jobScheduler,
             $stateUpdater ?? $this->createMock(JobGenerationStateUpdater::class),
-            $this->createMock(ProductStreamSnapshotStore::class),
             $configProvider,
             $accountProvider,
             $productHelper,

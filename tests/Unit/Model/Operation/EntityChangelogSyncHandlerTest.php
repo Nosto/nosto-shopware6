@@ -130,25 +130,11 @@ final class EntityChangelogSyncHandlerTest extends TestCase
 
         $result = $handler->execute($message);
 
-        self::assertCount(4, $scheduled);
+        self::assertCount(1, $scheduled);
         self::assertInstanceOf(AffectedCategoryProductsSyncMessage::class, $scheduled[0]);
-        self::assertInstanceOf(AffectedCategoryProductsSyncMessage::class, $scheduled[1]);
         self::assertSame($message->getJobId(), $scheduled[0]->getParentJobId());
-        self::assertSame($message->getJobId(), $scheduled[1]->getParentJobId());
         self::assertSame(AffectedCategoryProductsSyncMessage::SOURCE_PRODUCT_STREAM, $scheduled[0]->getSourceType());
-        self::assertSame(
-            AffectedCategoryProductsSyncMessage::SOURCE_PRODUCT_STREAM_SNAPSHOT,
-            $scheduled[1]->getSourceType(),
-        );
-        self::assertSame($firstProductStreamId, $scheduled[0]->getSourceId());
-        self::assertSame($firstProductStreamId, $scheduled[1]->getSourceId());
-        self::assertSame(AffectedCategoryProductsSyncMessage::SOURCE_PRODUCT_STREAM, $scheduled[2]->getSourceType());
-        self::assertSame(
-            AffectedCategoryProductsSyncMessage::SOURCE_PRODUCT_STREAM_SNAPSHOT,
-            $scheduled[3]->getSourceType(),
-        );
-        self::assertSame($secondProductStreamId, $scheduled[2]->getSourceId());
-        self::assertSame($secondProductStreamId, $scheduled[3]->getSourceId());
+        self::assertSame([$firstProductStreamId, $secondProductStreamId], $scheduled[0]->getSourceId());
         self::assertSame(
             'Product discovery jobs for 2 dynamic product groups have been scheduled.',
             $result->getMessages()[0]->getMessage(),
@@ -187,9 +173,8 @@ final class EntityChangelogSyncHandlerTest extends TestCase
 
         $result = $handler->execute($message);
 
-        self::assertCount(2, $scheduled);
+        self::assertCount(1, $scheduled);
         self::assertInstanceOf(AffectedCategoryProductsSyncMessage::class, $scheduled[0]);
-        self::assertInstanceOf(AffectedCategoryProductsSyncMessage::class, $scheduled[1]);
         self::assertSame(
             'Product discovery jobs for 1 dynamic product groups have been scheduled.',
             $result->getMessages()[0]->getMessage(),

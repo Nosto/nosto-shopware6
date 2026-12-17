@@ -26,9 +26,11 @@ use Shopware\Core\Framework\DataAbstractionLayer\Search\Criteria;
 use Shopware\Core\Framework\DataAbstractionLayer\Search\EntitySearchResult;
 use Shopware\Core\Framework\DataAbstractionLayer\Search\Filter\ContainsFilter;
 use Shopware\Core\Framework\DataAbstractionLayer\Write\Command\DeleteCommand;
+use Shopware\Core\Framework\DataAbstractionLayer\Write\Command\ChangeSet;
 use Shopware\Core\Framework\DataAbstractionLayer\Write\Command\InsertCommand;
 use Shopware\Core\Framework\DataAbstractionLayer\Write\Command\UpdateCommand;
 use Shopware\Core\Framework\DataAbstractionLayer\Write\Command\WriteCommand;
+use Shopware\Core\Framework\DataAbstractionLayer\Write\Validation\PreWriteValidationEvent;
 use Shopware\Core\Framework\Uuid\Uuid;
 
 final class CategoryWrittenEventTest extends TestCase
@@ -146,7 +148,7 @@ final class CategoryWrittenEventTest extends TestCase
         $streamId = Uuid::randomHex();
 
         $this->runWrite(
-            [$this->updateCommand(['product_assignment_type'])],
+            [$this->productAssignmentTypeChangeCommand()],
             [],
             [$this->dynamic($streamId), $this->dynamic($streamId, CategoryDefinition::PRODUCT_ASSIGNMENT_TYPE_PRODUCT)],
         );
@@ -158,6 +160,31 @@ final class CategoryWrittenEventTest extends TestCase
             ],
             $this->writtenEvents,
         );
+    }
+
+    public function testDoesNotQueueCategoryAssignmentsWhenAssignmentTypeIsResubmittedUnchanged(): void
+    {
+        $command = $this->updateCommand(['product_assignment_type']);
+        $command->method('getChangeSet')->willReturn(new ChangeSet(
+            ['product_assignment_type' => 'value'],
+            ['product_assignment_type' => 'value'],
+            false,
+        ));
+
+        $streamId = Uuid::randomHex();
+        $this->runWrite([$command], [], [$this->dynamic($streamId), $this->dynamic($streamId)]);
+
+        self::assertSame([], $this->writtenEvents);
+    }
+
+    public function testRequestsChangeSetForProductAssignmentTypeUpdates(): void
+    {
+        $command = $this->updateCommand(['product_assignment_type']);
+        $command->expects(self::once())->method('requestChangeSet');
+        $event = $this->createMock(PreWriteValidationEvent::class);
+        $event->method('getCommands')->willReturn([$command]);
+
+        $this->listener($this->createMock(EntityRepository::class))->requestProductAssignmentChangeSets($event);
     }
 
     public function testQueuesWholeGroupOnceWhenCategoryIsRenamed(): void
@@ -319,7 +346,7 @@ final class CategoryWrittenEventTest extends TestCase
     public function testWritesCategoryProductAssignmentEventWhenAssignmentTypeChanges(): void
     {
         $success = null;
-        $event = $this->writeEvent([$this->updateCommand(['product_assignment_type'])], [], $success);
+        $event = $this->writeEvent([$this->productAssignmentTypeChangeCommand()], [], $success);
 
         $calls = [];
         $listener = new CategoryWrittenEvent(
@@ -414,6 +441,17 @@ final class CategoryWrittenEventTest extends TestCase
             'version_id' => Uuid::randomBytes(),
         ]);
         $command->method('getPayload')->willReturn(array_fill_keys($fields, 'value'));
+        return $command;
+    }
+
+    private function productAssignmentTypeChangeCommand(): WriteCommand
+    {
+        $command = $this->updateCommand(['product_assignment_type']);
+        $command->method('getChangeSet')->willReturn(new ChangeSet(
+            ['product_assignment_type' => 'old-value'],
+            ['product_assignment_type' => 'value'],
+            false,
+        ));
 
         return $command;
     }

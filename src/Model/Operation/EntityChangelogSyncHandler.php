@@ -438,7 +438,6 @@ class EntityChangelogSyncHandler implements JobHandlerInterface, GeneratingHandl
     ): int {
         $processedProductStreamIds = [];
         $streamCount = 0;
-        $scheduledJobCount = 0;
         $type = EventsWriter::DYNAMIC_CATEGORY_PRODUCT_STREAM_ENTITY_NAME;
         $this->processEventBatches(
             $context,
@@ -448,7 +447,6 @@ class EntityChangelogSyncHandler implements JobHandlerInterface, GeneratingHandl
                 $context,
                 $parentJobId,
                 &$processedProductStreamIds,
-                &$scheduledJobCount,
                 &$streamCount,
             ): int {
                 $newProductStreamIds = [];
@@ -462,39 +460,22 @@ class EntityChangelogSyncHandler implements JobHandlerInterface, GeneratingHandl
                 }
 
                 $streamCount += count($newProductStreamIds);
-                if ($newProductStreamIds === []) {
-                    return 0;
-                }
 
-                $batchJobCount = 0;
-                foreach ($newProductStreamIds as $productStreamId) {
-                    $this->jobScheduler->schedule(new AffectedCategoryProductsSyncMessage(
-                        Uuid::randomHex(),
-                        $parentJobId,
-                        AffectedCategoryProductsSyncMessage::SOURCE_PRODUCT_STREAM,
-                        $productStreamId,
-                        null,
-                        null,
-                        $context,
-                    ));
-                    ++$batchJobCount;
-                    ++$scheduledJobCount;
-                    $this->jobScheduler->schedule(new AffectedCategoryProductsSyncMessage(
-                        Uuid::randomHex(),
-                        $parentJobId,
-                        AffectedCategoryProductsSyncMessage::SOURCE_PRODUCT_STREAM_SNAPSHOT,
-                        $productStreamId,
-                        null,
-                        null,
-                        $context,
-                    ));
-                    ++$batchJobCount;
-                    ++$scheduledJobCount;
-                }
-
-                return $batchJobCount;
+                return 0;
             },
         );
+
+        if ($processedProductStreamIds !== []) {
+            $this->jobScheduler->schedule(new AffectedCategoryProductsSyncMessage(
+                Uuid::randomHex(),
+                $parentJobId,
+                AffectedCategoryProductsSyncMessage::SOURCE_PRODUCT_STREAM,
+                array_keys($processedProductStreamIds),
+                null,
+                null,
+                $context,
+            ));
+        }
 
         if ($streamCount > 0) {
             $result->addMessage(new InfoMessage(sprintf(
@@ -503,7 +484,7 @@ class EntityChangelogSyncHandler implements JobHandlerInterface, GeneratingHandl
             )));
         }
 
-        return $scheduledJobCount;
+        return $processedProductStreamIds === [] ? 0 : 1;
     }
 
     private function processCategoryProductAssignmentEvents(

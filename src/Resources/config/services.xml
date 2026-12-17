@@ -270,9 +270,6 @@
         <service id="Nosto\NostoIntegration\Service\JobGenerationStateUpdater">
             <argument type="service" id="Doctrine\DBAL\Connection"/>
         </service>
-        <service id="Nosto\NostoIntegration\Service\ProductStreamSnapshotStore">
-            <argument type="service" id="Doctrine\DBAL\Connection"/>
-        </service>
         <service id="Nosto\NostoIntegration\Model\ProductStream\DynamicCategoryProducts">
             <argument key="$logger" type="service" id="monolog.logger.nosto_integration"/>
         </service>
@@ -328,11 +325,6 @@
 
         <service id="Nosto\NostoIntegration\EventListener\CurrencyWrittenEvent">
             <tag name="kernel.event_subscriber"/>
-        </service>
-
-        <service id="Nosto\NostoIntegration\EventListener\ProductStreamIndexerEvent">
-            <tag name="kernel.event_subscriber"/>
-            <argument key="$logger" type="service" id="monolog.logger.nosto_integration"/>
         </service>
 
         <service id="Nosto\NostoIntegration\Subscriber\NostoSchedulerJobSearchResultSubscriber">
