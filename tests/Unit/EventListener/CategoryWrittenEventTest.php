@@ -7,6 +7,7 @@ namespace Nosto\NostoIntegration\Tests\Unit\EventListener;
 use Nosto\NostoIntegration\Async\EventsWriter;
 use Nosto\NostoIntegration\EventListener\CategoryWrittenEvent;
 use PHPUnit\Framework\TestCase;
+use Shopware\Core\Content\Category\Aggregate\CategoryTranslation\CategoryTranslationCollection;
 use Shopware\Core\Content\Category\CategoryCollection;
 use Shopware\Core\Content\Category\CategoryDefinition;
 use Shopware\Core\Content\Category\CategoryEntity;
@@ -157,7 +158,7 @@ final class CategoryWrittenEventTest extends TestCase
                     self::assertSame('|' . $categoryId . '|', $filter->getValue());
 
                     $category = new CategoryEntity();
-                    $category->setId(Uuid::randomHex());
+                    $category->setId($categoryId);
                     $category->setProductStreamId($descendantStreamId);
                     $categories->add($category);
                 }
@@ -224,7 +225,15 @@ final class CategoryWrittenEventTest extends TestCase
     private function writeEvent(string $categoryId, Context $context, ?callable &$success): EntityWriteEvent
     {
         $event = $this->createMock(EntityWriteEvent::class);
-        $event->method('getIds')->with(CategoryDefinition::ENTITY_NAME)->willReturn([$categoryId]);
+        $command = $this->createMock(WriteCommand::class);
+        $command->method('getEntityName')->willReturn(CategoryDefinition::ENTITY_NAME);
+        $command->method('getPrimaryKey')->willReturn([
+            'id' => Uuid::fromHexToBytes($categoryId),
+        ]);
+        $command->method('getPayload')->willReturn([
+            'product_stream_id' => true,
+        ]);
+        $event->method('getCommands')->willReturn([$command]);
         $event->method('getContext')->willReturn($context);
         $event->method('addSuccess')->willReturnCallback(static function (callable $callback) use (&$success): void {
             $success = $callback;
@@ -257,8 +266,11 @@ final class CategoryWrittenEventTest extends TestCase
                 $categories = new CategoryCollection();
                 foreach ($streamIdsBySearch[$searchIndex++] as $streamId) {
                     $category = new CategoryEntity();
-                    $category->setId(Uuid::randomHex());
+                    $category->setId($categoryId);
                     $category->setProductStreamId($streamId);
+                    $category->setProductAssignmentType(CategoryDefinition::PRODUCT_ASSIGNMENT_TYPE_PRODUCT_STREAM);
+                    $category->setTranslations(new CategoryTranslationCollection());
+                    $category->setActive(true);
                     $categories->add($category);
                 }
 
