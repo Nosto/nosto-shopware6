@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Nosto\NostoIntegration;
 
 use Composer\Autoload\ClassLoader;
+use Nosto\NostoIntegration\DependencyInjection\ProductStreamUpdaterDecoratorPass;
 use Nosto\Request\Http\HttpRequest;
 use Nosto\Scheduler\NostoScheduler;
 use ReflectionClass;
@@ -221,6 +222,8 @@ class NostoIntegration extends Plugin
         $confDir = rtrim($this->getPath(), '/') . '/Resources/config';
 
         $configLoader->load($confDir . '/{packages}/*.yaml', 'glob');
+
+        $container->addCompilerPass(new ProductStreamUpdaterDecoratorPass());
     }
 
     /**

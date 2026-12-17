@@ -436,6 +436,15 @@ class ConfigProvider
         );
     }
 
+    public function isEnabledListingDiagnosticsHeaders(?string $channelId = null, ?string $languageId = null): bool
+    {
+        return $this->configService->getBool(
+            NostoConfigService::ENABLE_LISTING_DIAGNOSTICS_HEADERS,
+            $channelId,
+            $languageId,
+        );
+    }
+
     public function isEnabledMultiCurrency($channelId = null, $languageId = null): bool
     {
         return $this->configService->getBool(

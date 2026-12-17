@@ -7,6 +7,7 @@ namespace Nosto\NostoIntegration\Search\Request;
 use GuzzleHttp\Client;
 use GuzzleHttp\ClientInterface;
 use Nosto\NostoIntegration\Decorator\Storefront\Framework\Cookie\NostoCookieProvider;
+use Nosto\NostoIntegration\Search\ListingDiagnostics;
 use Psr\Log\LoggerInterface;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\Session\SessionInterface;
@@ -87,7 +88,11 @@ class SessionParamsProvider
         ) {
             $params = $cached['params'] ?? null;
         } else {
-            $params = $this->fetchFromNosto($request, $nostoAccountId, $clientId, $doNotTrack);
+            $params = ListingDiagnostics::measure(
+                $request,
+                'session-params',
+                fn () => $this->fetchFromNosto($request, $nostoAccountId, $clientId, $doNotTrack),
+            );
             $session?->set(self::SESSION_KEY, [
                 'key' => $cacheKey,
                 'params' => $params,

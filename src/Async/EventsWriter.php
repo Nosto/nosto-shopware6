@@ -5,9 +5,11 @@ declare(strict_types=1);
 namespace Nosto\NostoIntegration\Async;
 
 use Doctrine\DBAL\Connection;
+use Nosto\NostoIntegration\Entity\Changelog\ChangelogEntity;
 use Nosto\NostoIntegration\Utils\NostoCriteriaFactory;
 use Shopware\Core\Framework\Context;
 use Shopware\Core\Framework\DataAbstractionLayer\EntityRepository;
+use Shopware\Core\Framework\DataAbstractionLayer\Search\Filter\EqualsAnyFilter;
 use Shopware\Core\Framework\DataAbstractionLayer\Search\Filter\EqualsFilter;
 
 class EventsWriter
@@ -46,6 +48,49 @@ class EventsWriter
             'entityId' => $id,
             'productNumber' => $productNumber,
         ]], $context);
+    }
+
+    /**
+     * Same as writeEvent() for many products, with one lookup and one insert.
+     *
+     * @param array<string, string> $orderNumberMapping product id => product number
+     */
+    public function writeProductEvents(array $orderNumberMapping, Context $context): void
+    {
+        if ($orderNumberMapping === []) {
+            return;
+        }
+
+        // As in writeEvent(): inside a transaction every change gets a row of its own, and otherwise
+        // only an unclaimed row with the same product number covers the change.
+        if (!$this->connection->isTransactionActive()) {
+            $criteria = NostoCriteriaFactory::create('events_writer.find_existing_product_events')
+                ->addFilter(new EqualsFilter('entityType', self::PRODUCT_ENTITY_NAME))
+                ->addFilter(new EqualsAnyFilter('entityId', array_keys($orderNumberMapping)))
+                ->addFilter(new EqualsFilter('claimedByJobId', null));
+
+            /** @var ChangelogEntity $existing */
+            foreach ($this->changelogRepository->search($criteria, $context)->getEntities() as $existing) {
+                if (($orderNumberMapping[$existing->getEntityId()] ?? null) === $existing->getProductNumber()) {
+                    unset($orderNumberMapping[$existing->getEntityId()]);
+                }
+            }
+
+            if ($orderNumberMapping === []) {
+                return;
+            }
+        }
+
+        $rows = [];
+        foreach ($orderNumberMapping as $productId => $productNumber) {
+            $rows[] = [
+                'entityType' => self::PRODUCT_ENTITY_NAME,
+                'entityId' => $productId,
+                'productNumber' => $productNumber,
+            ];
+        }
+
+        $this->changelogRepository->create($rows, $context);
     }
 
     private function hasPendingEvent(string $name, string $id, Context $context, ?string $productNumber): bool

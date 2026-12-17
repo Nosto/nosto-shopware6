@@ -108,13 +108,6 @@ final class EntityChangelogSyncHandlerTest extends TestCase
                         EventsWriter::DYNAMIC_CATEGORY_PRODUCT_STREAM_ENTITY_NAME,
                         null,
                     ),
-                ], [
-                    // A repeated stream in a later changelog batch must not schedule its products twice.
-                    self::event(
-                        $firstProductStreamId,
-                        EventsWriter::DYNAMIC_CATEGORY_PRODUCT_STREAM_ENTITY_NAME,
-                        null,
-                    ),
                 ]],
             ]),
         );
@@ -168,7 +161,7 @@ final class EntityChangelogSyncHandlerTest extends TestCase
 
         $productHelper = $this->createMock(ProductHelper::class);
         $productHelper->expects(self::exactly(2))
-            ->method('loadOrderNumberMapping')
+            ->method('loadParentOrderNumberMapping')
             ->willReturnCallback(static fn (array $productIds): array => [
                 $productIds[0] => $productIds[0] === $firstProductId ? 'SW-1' : 'SW-2',
             ]);
@@ -200,6 +193,78 @@ final class EntityChangelogSyncHandlerTest extends TestCase
             $result->getMessages()[0]->getMessage(),
         );
         self::assertSame(2, $jobHelperRecorder->marks[1][1]);
+    }
+
+    /**
+     * A stream claimed again in a later batch of the same run has a row written after its earlier sync
+     * was dispatched, which may have loaded older data, so it is synced again. Each sync sends a
+     * parent once, even when several of its variants are in the group.
+     */
+    public function testExecuteSyncsAStreamAgainWhenALaterBatchHasItAgain(): void
+    {
+        $context = Context::createDefaultContext();
+        $message = new EntityChangelogSyncMessage(Uuid::randomHex(), $context);
+        $productStreamId = Uuid::randomHex();
+        $parentId = Uuid::randomHex();
+        $variantIds = [Uuid::randomHex(), Uuid::randomHex()];
+
+        $repository = $this->createMock(EntityRepository::class);
+        $streamRow = static fn (): ChangelogEntity => self::event(
+            $productStreamId,
+            EventsWriter::DYNAMIC_CATEGORY_PRODUCT_STREAM_ENTITY_NAME,
+            null,
+        );
+        $repository->method('search')->willReturnCallback($this->batches([
+            EventsWriter::DYNAMIC_CATEGORY_PRODUCT_STREAM_ENTITY_NAME => [[$streamRow()], [$streamRow()]],
+        ]));
+
+        // Each stream lookup returns one page per variant, then nothing.
+        $productRepository = $this->createMock(EntityRepository::class);
+        $productRepository->method('getDefinition')->willReturn($this->createDefinition());
+        $productSearchCall = 0;
+        $productRepository->method('searchIds')->willReturnCallback(
+            static function (Criteria $criteria, Context $callContext) use (
+                &$productSearchCall,
+                $variantIds
+            ): IdSearchResult {
+                $variantId = $variantIds[$productSearchCall++ % 3] ?? null;
+                $rows = $variantId === null ? [] : [
+                    $variantId => [
+                        'primaryKey' => $variantId,
+                        'data' => [
+                            'autoIncrement' => $productSearchCall,
+                        ],
+                    ],
+                ];
+
+                return new IdSearchResult(count($rows), $rows, $criteria, $callContext);
+            },
+        );
+
+        $productHelper = $this->createMock(ProductHelper::class);
+        $productHelper->method('loadParentOrderNumberMapping')->willReturn([
+            $parentId => 'SW-PARENT',
+        ]);
+
+        $scheduled = [];
+        $handler = $this->handler(
+            $repository,
+            $this->recordingScheduler($scheduled),
+            $jobHelperRecorder,
+            productRepository: $productRepository,
+            productHelper: $productHelper,
+        );
+
+        $handler->execute($message);
+
+        self::assertSame(
+            [[
+                $parentId => 'SW-PARENT',
+            ], [
+                $parentId => 'SW-PARENT',
+            ]],
+            array_map(static fn (ProductSyncMessage $job): array => $job->getProductIds(), $scheduled),
+        );
     }
 
     public function testExecuteDoesNotQueryDynamicCategoryProductsWithoutAccounts(): void
