@@ -312,6 +312,8 @@ class NostoMonitoringDebugController extends AbstractNostoMonitoringController
             'Product Debug',
             $context->getSalesChannelId(),
             $context->getLanguageId(),
+            // A manual sync of a moved variant also removes its old Nosto product when its new parent is excluded.
+            deleteVariantsOfExcludedParents: true,
         );
 
         $result = $this->productSyncHandler->execute($message);

@@ -394,6 +394,70 @@ class ProductHelper implements ResetInterface
     }
 
     /**
+     * Maps products to their parent, or to themselves without one, and loads the numbers of those.
+     *
+     * @param string[] $ids
+     *
+     * @return array<string, string> parent id => parent product number
+     */
+    public function loadParentOrderNumberMapping(array $ids, Context $context): array
+    {
+        if ($ids === []) {
+            return [];
+        }
+
+        /** @var list<string> $parentIds */
+        $parentIds = $this->connection->fetchFirstColumn(
+            'SELECT DISTINCT LOWER(HEX(COALESCE(`parent_id`, `id`)))
+             FROM `product`
+             WHERE `id` IN (:ids) AND `version_id` = :versionId',
+            [
+                'ids' => Uuid::fromHexToBytesList($ids),
+                'versionId' => Uuid::fromHexToBytes($context->getVersionId()),
+            ],
+            [
+                'ids' => ArrayParameterType::BINARY,
+            ],
+        );
+
+        return $this->loadOrderNumberMapping($parentIds, $context);
+    }
+
+    /**
+     * @param string[] $productNumbers
+     *
+     * @return array<string, list<string>> product number => ids of the products that use it
+     */
+    public function loadProductIdsByNumber(array $productNumbers, Context $context): array
+    {
+        if ($productNumbers === []) {
+            return [];
+        }
+
+        $rows = $this->connection->executeQuery(
+            'SELECT LOWER(HEX(`id`)) AS id, `product_number` AS productNumber
+             FROM `product`
+             WHERE `product_number` IN (:productNumbers) AND `version_id` = :versionId',
+            [
+                'productNumbers' => array_values(array_unique($productNumbers)),
+                'versionId' => Uuid::fromHexToBytes($context->getVersionId()),
+            ],
+            [
+                'productNumbers' => ArrayParameterType::STRING,
+            ],
+        )->fetchAllAssociative();
+
+        $owners = [];
+        foreach ($rows as $row) {
+            if (is_string($row['id'] ?? null) && is_string($row['productNumber'] ?? null)) {
+                $owners[$row['productNumber']][] = $row['id'];
+            }
+        }
+
+        return $owners;
+    }
+
+    /**
      * @param array<string> $ids
      * @return array<string, string>
      */

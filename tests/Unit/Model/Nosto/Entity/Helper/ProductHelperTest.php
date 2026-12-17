@@ -807,6 +807,113 @@ final class ProductHelperTest extends TestCase
         return false;
     }
 
+    public function testLoadParentOrderNumberMappingReturnsEmptyArrayWithoutQueryingForNoIds(): void
+    {
+        $connection = $this->createMock(Connection::class);
+        $connection->expects(self::never())->method('fetchFirstColumn');
+        $connection->expects(self::never())->method('executeQuery');
+
+        $helper = $this->createHelper(connection: $connection);
+
+        self::assertSame([], $helper->loadParentOrderNumberMapping([], Context::createDefaultContext()));
+    }
+
+    public function testLoadParentOrderNumberMappingMapsVariantsToTheirParent(): void
+    {
+        $variantId = Uuid::randomHex();
+        $parentId = Uuid::randomHex();
+        $context = Context::createDefaultContext();
+
+        $connection = $this->createMock(Connection::class);
+        $connection->expects(self::once())
+            ->method('fetchFirstColumn')
+            ->with(
+                self::stringContains('COALESCE(`parent_id`, `id`)'),
+                [
+                    'ids' => [Uuid::fromHexToBytes($variantId)],
+                    'versionId' => Uuid::fromHexToBytes($context->getVersionId()),
+                ],
+                [
+                    'ids' => ArrayParameterType::BINARY,
+                ],
+            )
+            ->willReturn([$parentId]);
+
+        $result = $this->createMock(DbalResult::class);
+        $result->method('fetchAllAssociative')->willReturn([[
+            'id' => $parentId,
+            'productNumber' => 'SW-PARENT',
+        ]]);
+        $connection->expects(self::once())
+            ->method('executeQuery')
+            ->with(self::anything(), self::callback(static function (array $params) use ($parentId): bool {
+                self::assertSame([Uuid::fromHexToBytes($parentId)], $params['ids']);
+
+                return true;
+            }))
+            ->willReturn($result);
+
+        $helper = $this->createHelper(connection: $connection);
+
+        self::assertSame([
+            $parentId => 'SW-PARENT',
+        ], $helper->loadParentOrderNumberMapping([$variantId], $context));
+    }
+
+    public function testLoadProductIdsByNumberReturnsEmptyArrayWithoutQueryingForNoNumbers(): void
+    {
+        $connection = $this->createMock(Connection::class);
+        $connection->expects(self::never())->method('executeQuery');
+
+        $helper = $this->createHelper(connection: $connection);
+
+        self::assertSame([], $helper->loadProductIdsByNumber([], Context::createDefaultContext()));
+    }
+
+    public function testLoadProductIdsByNumberGroupsIdsByProductNumber(): void
+    {
+        $idA = Uuid::randomHex();
+        $idB = Uuid::randomHex();
+        $context = Context::createDefaultContext();
+
+        $captured = [];
+        $result = $this->createMock(DbalResult::class);
+        $result->method('fetchAllAssociative')->willReturn([
+            [
+                'id' => $idA,
+                'productNumber' => 'SW-1',
+            ],
+            [
+                'id' => $idB,
+                'productNumber' => 'SW-2',
+            ],
+        ]);
+
+        $connection = $this->createMock(Connection::class);
+        $connection->method('executeQuery')->willReturnCallback(
+            static function (string $sql, array $params = [], array $types = []) use (&$captured, $result): DbalResult {
+                $captured = [
+                    'sql' => $sql,
+                    'params' => $params,
+                    'types' => $types,
+                ];
+
+                return $result;
+            },
+        );
+
+        $helper = $this->createHelper(connection: $connection);
+
+        self::assertSame([
+            'SW-1' => [$idA],
+            'SW-2' => [$idB],
+        ], $helper->loadProductIdsByNumber(['SW-1', 'SW-2', 'SW-1'], $context));
+        self::assertSame(['SW-1', 'SW-2'], $captured['params']['productNumbers']);
+        self::assertSame(ArrayParameterType::STRING, $captured['types']['productNumbers']);
+        self::assertSame(Uuid::fromHexToBytes($context->getVersionId()), $captured['params']['versionId']);
+        self::assertStringContainsString('version_id', $captured['sql']);
+    }
+
     public function testLoadOrderNumberMappingReturnsEmptyArrayWithoutQueryingForNoIds(): void
     {
         $connection = $this->createMock(Connection::class);
