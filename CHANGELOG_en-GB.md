@@ -1,3 +1,12 @@
+# 5.3.1
+* New: Optional admin setting to add Nosto diagnostics headers to category and search responses
+* New: Sync only the affected products when a dynamic product group category or its rules change
+* Fix: Themes can now override Nosto’s storefront templates. The theme now comes before Nosto, so themes that replace a Nosto block must call parent() (see the README)
+* Fix: Process listings once and send category impressions after the final results
+* Fix: Prevent duplicate pending product syncs for variants of the same parent
+* Fix: Fixed product synchronization for category moves and assignment type changes.
+* Fix: Optimized backend search by reducing redundant API calls and improving response times.
+
 # 5.3.0
 * New: Cache the facets-only Nosto search response for 5 minutes to reduce API calls on filtered category and search pages
 * Fix: Sync jobs stuck on lost messages on non-Doctrine queues such as RabbitMQ are now marked as failed, so new syncs can start again
