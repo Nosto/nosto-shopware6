@@ -25,6 +25,8 @@ class NostoCookieProvider implements CookieProviderInterface
 
     public const NOSTO_FILTERS_KEY = 'nostoCookieFilter';
 
+    public const NOSTO_FILTERS_CONTEXT_KEY = 'nostoCookieFilterContext';
+
     public const NOSTO_FILTERS_MAPPING_KEY = 'nostoCookieFilterMapping';
 
     public function __construct(

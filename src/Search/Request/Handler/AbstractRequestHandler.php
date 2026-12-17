@@ -147,10 +147,19 @@ abstract class AbstractRequestHandler
             $filterMapping = $this->parseFilterMappingFromResponse($response);
             ListingDiagnostics::recordSource($request, ListingDiagnostics::FACET_SOURCE, 'nosto-api');
         } else {
-            // USE COOKIE FILTERS
-            $filters = ProductHelper::convertJsonToFilter($filterCookie);
-            $filterMapping = ProductHelper::convertJsonToFilterMapping($filterMappingCookie);
-            ListingDiagnostics::recordSource($request, ListingDiagnostics::FACET_SOURCE, 'stored-filter-payload');
+            try {
+                // USE COOKIE FILTERS
+                $filters = ProductHelper::convertJsonToFilter($filterCookie);
+                $filterMapping = ProductHelper::convertJsonToFilterMapping($filterMappingCookie);
+                ListingDiagnostics::recordSource($request, ListingDiagnostics::FACET_SOURCE, 'stored-filter-payload');
+            } catch (\Throwable $e) {
+                $this->logger->warning('Could not restore Nosto filters from stored payloads.', [
+                    'message' => $e->getMessage(),
+                ]);
+                $filters = $this->parseFiltersFromResponse($response);
+                $filterMapping = $this->parseFilterMappingFromResponse($response);
+                ListingDiagnostics::recordSource($request, ListingDiagnostics::FACET_SOURCE, 'nosto-api');
+            }
         }
 
         $criteria->addExtension('nostoFilters', $filters);

@@ -8,6 +8,7 @@ use Composer\InstalledVersions;
 use Monolog\Logger;
 use Nosto\NostoIntegration\Decorator\Storefront\Framework\Cookie\NostoCookieProvider;
 use Nosto\NostoIntegration\Model\ConfigProvider;
+use Nosto\NostoIntegration\Model\Nosto\Entity\Helper\ProductHelper;
 use Nosto\NostoIntegration\Search\ListingDiagnostics;
 use Nosto\NostoIntegration\Search\Request\FacetResponseCache;
 use Nosto\NostoIntegration\Search\Request\Handler\AbstractRequestHandler;
@@ -15,6 +16,8 @@ use Nosto\NostoIntegration\Search\Request\Handler\NavigationRequestHandler;
 use Nosto\NostoIntegration\Search\Request\Handler\SearchRequestHandler;
 use Nosto\NostoIntegration\Search\Request\Handler\SortingHandlerService;
 use Nosto\NostoIntegration\Service\FilterPayloadService;
+use Nosto\NostoIntegration\Struct\FiltersExtension;
+use Nosto\NostoIntegration\Struct\IdToFieldMapping;
 use Nosto\NostoIntegration\Struct\NostoService;
 use Nosto\NostoIntegration\Utils\SearchHelper;
 use Shopware\Core\Framework\Context;
@@ -85,8 +88,13 @@ class SearchService
             }
             ListingDiagnostics::initialize($request, $this->configProvider, $context);
             $request->attributes->set(ListingDiagnostics::FACET_REQUEST, true);
+            $restoredInitialFilters = false;
             try {
-                $handler->fetchResults($request, $criteria, $context);
+                $this->filterPayloadService->markInitialFilterContext($request, $context);
+                $restoredInitialFilters = $this->restoreInitialFilters($request, $criteria, $context);
+                if (!$restoredInitialFilters) {
+                    $this->fetchFilters($request, $criteria, $context, $handler);
+                }
             } finally {
                 $request->attributes->remove(ListingDiagnostics::FACET_REQUEST);
             }
@@ -95,7 +103,9 @@ class SearchService
             ListingDiagnostics::recordSource(
                 $request,
                 ListingDiagnostics::FACET_SOURCE,
-                $criteria->hasExtension('nostoAvailableFilters') ? 'nosto-api' : 'shopware-fallback',
+                !$criteria->hasExtension('nostoAvailableFilters')
+                    ? 'shopware-fallback'
+                    : ($restoredInitialFilters ? 'stored-filter-payload' : 'nosto-api'),
             );
         }
     }
@@ -128,6 +138,7 @@ class SearchService
         AbstractRequestHandler $requestHandler,
     ): void {
         ListingDiagnostics::initialize($request, $this->configProvider, $context);
+        $this->filterPayloadService->markInitialFilterContext($request, $context);
         $criteria->setOffset($this->paginationService->getRequestOffset($request, $criteria->getLimit()));
 
         // Retrieve the plugin version dynamically from InstalledVersions
@@ -162,11 +173,13 @@ class SearchService
     ): void {
         try {
             $response = $requestHandler->sendRequest($request, $criteria, $context, self::FILTER_REQUEST_LIMIT);
-            $filters = $requestHandler->parseFiltersFromResponse($response);
-            $filterMapping = $requestHandler->parseFilterMappingFromResponse($response);
+            $availableFilters = $requestHandler->parseFiltersFromResponse($response);
+            $filters = $this->restoreStoredFilters($request, $context) ?? $availableFilters;
+            $filterMapping = $this->createFilterMapping($filters, $availableFilters);
 
             $criteria->addExtension('nostoFilters', $filters);
             $criteria->addExtension('nostoFilterMapping', $filterMapping);
+            $criteria->addExtension('nostoAvailableFilters', $availableFilters);
 
             $request->attributes->set(
                 'setNostoCookie',
@@ -182,6 +195,73 @@ class SearchService
                 sprintf('Error while fetching all filters: %s', $e->getMessage()),
             );
         }
+    }
+
+    private function restoreInitialFilters(Request $request, Criteria $criteria, SalesChannelContext $context): bool
+    {
+        if ($this->hasFilterParams($request)) {
+            return false;
+        }
+
+        $filters = $this->restoreStoredFilters($request, $context);
+        if (!$filters) {
+            return false;
+        }
+
+        try {
+            $mapping = $this->createFilterMapping($filters);
+
+            $criteria->addExtension('nostoFilters', $filters);
+            $criteria->addExtension('nostoAvailableFilters', $filters);
+            $criteria->addExtension('nostoFilterMapping', $mapping);
+
+            return true;
+        } catch (Throwable $e) {
+            $this->logger->warning('Could not restore initial Nosto filters from the stored payload.', [
+                'message' => $e->getMessage(),
+            ]);
+
+            return false;
+        }
+    }
+
+    private function restoreStoredFilters(
+        Request $request,
+        SalesChannelContext $context,
+    ): ?FiltersExtension {
+        $payload = $this->filterPayloadService->resolveInitialFilterPayload($request, $context);
+        if (!$payload) {
+            return null;
+        }
+
+        try {
+            return ProductHelper::convertJsonToFilter($payload);
+        } catch (Throwable $e) {
+            $this->logger->warning('Could not restore Nosto filters from the stored payload.', [
+                'message' => $e->getMessage(),
+            ]);
+
+            return null;
+        }
+    }
+
+    private function createFilterMapping(
+        FiltersExtension $filters,
+        ?FiltersExtension $additionalFilters = null,
+    ): IdToFieldMapping {
+        $mapping = new IdToFieldMapping();
+        $filterExtensions = [$filters];
+        if ($additionalFilters) {
+            $filterExtensions[] = $additionalFilters;
+        }
+
+        foreach ($filterExtensions as $filterExtension) {
+            foreach ($filterExtension->getFilters() as $filter) {
+                $mapping->addMapping($filter->getId(), $filter->getField());
+            }
+        }
+
+        return $mapping;
     }
 
     protected function buildSearchRequestHandler(): SearchRequestHandler
