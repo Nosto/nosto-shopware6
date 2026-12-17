@@ -226,9 +226,13 @@ class ProductSyncHandler implements Job\JobHandlerInterface
         $parentProductIterator = $this->productHelper->loadExistingParentProducts($existentProducts, $context);
         $parentFetchStartedAt = $shouldLogExtra ? microtime(true) : null;
         $processedParentCount = 0;
+        $loadedParentIds = [];
 
         while (($products = $parentProductIterator->fetch()) !== null) {
             $partialProductsCollection = PartialProductConverter::toPartialProductCollection($products->getEntities());
+            foreach ($partialProductsCollection->getIds() as $loadedParentId) {
+                $loadedParentIds[$loadedParentId] = true;
+            }
             try {
                 $this->doUpsertOperation($account, $context, $partialProductsCollection, $result, $ids);
             } finally {
@@ -247,6 +251,11 @@ class ProductSyncHandler implements Job\JobHandlerInterface
                 ],
             );
         }
+
+        $deletedProductIds = [
+            ...$deletedProductIds,
+            ...$this->getVariantIdsOfExcludedParents($existentProducts, $loadedParentIds),
+        ];
 
         if (!empty($deletedProductIds)) {
             try {
@@ -999,6 +1008,30 @@ class ProductSyncHandler implements Job\JobHandlerInterface
         );
     }
 
+    /**
+     * Requested variants whose parent is excluded from this account's sync, e.g. inactive, in a
+     * blocklisted category or not visible in the sales channel. Nothing of such a parent is in Nosto
+     * for this account, so a variant that moved to it loses the Nosto product it had under its old
+     * parent.
+     *
+     * @param array<string, string> $existentProducts requested id => id of the parent that is synced
+     * @param array<string, bool> $loadedParentIds parents this account's sync loaded
+     *
+     * @return list<string>
+     */
+    private function getVariantIdsOfExcludedParents(array $existentProducts, array $loadedParentIds): array
+    {
+        $variantIds = [];
+        foreach ($existentProducts as $productId => $parentId) {
+            $productId = (string) $productId;
+            if ($productId !== $parentId && !isset($loadedParentIds[$parentId])) {
+                $variantIds[] = $productId;
+            }
+        }
+
+        return $variantIds;
+    }
+
     protected function doDeleteOperation(
         Account $account,
         SalesChannelContext $context,
@@ -1007,6 +1040,7 @@ class ProductSyncHandler implements Job\JobHandlerInterface
     ): void {
         $shouldLogExtra = $this->shouldLogExtra($context);
         $identifiersStartedAt = $shouldLogExtra ? microtime(true) : null;
+        $productIds = $this->withoutReusedProductNumbers($context, $productIds, $mapping);
         $identifiers = $this->getIdentifiers($context, $productIds, $mapping);
         if ($shouldLogExtra && $identifiersStartedAt !== null) {
             $this->logDuration(
@@ -1047,6 +1081,43 @@ class ProductSyncHandler implements Job\JobHandlerInterface
                 $deleteStartedAt,
             );
         }
+    }
+
+    /**
+     * With product numbers as identifiers, a deleted product's number may already belong to another
+     * product, e.g. a replacement created with the same number. Its Nosto product is that other
+     * product's now, so the delete is skipped.
+     *
+     * @param string[] $productIds
+     * @param array<string, string> $mapping
+     *
+     * @return string[]
+     */
+    private function withoutReusedProductNumbers(SalesChannelContext $context, array $productIds, array $mapping): array
+    {
+        $identifierType = $this->configProvider->getProductIdentifier(
+            $context->getSalesChannelId(),
+            $context->getLanguageId(),
+        );
+        if ($identifierType !== ProductIdentifierOptions::PRODUCT_NUMBER || $productIds === []) {
+            return $productIds;
+        }
+
+        $productNumbers = array_values(array_filter(array_map(
+            static fn (string $productId): ?string => $mapping[$productId] ?? null,
+            $productIds,
+        )));
+        $owners = $this->productHelper->loadProductIdsByNumber($productNumbers, $context->getContext());
+
+        return array_values(array_filter(
+            $productIds,
+            static function (string $productId) use ($mapping, $owners): bool {
+                $productNumber = $mapping[$productId] ?? null;
+
+                return $productNumber === null
+                    || array_diff($owners[$productNumber] ?? [], [$productId]) === [];
+            },
+        ));
     }
 
     /**
