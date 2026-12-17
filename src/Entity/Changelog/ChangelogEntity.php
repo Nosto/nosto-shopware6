@@ -17,6 +17,8 @@ class ChangelogEntity extends Entity
 
     protected ?string $productNumber;
 
+    protected ?string $claimedByJobId = null;
+
     public function getEntityType(): string
     {
         return $this->entityType;
@@ -45,5 +47,15 @@ class ChangelogEntity extends Entity
     public function setProductNumber(?string $productNumber): void
     {
         $this->productNumber = $productNumber;
+    }
+
+    public function getClaimedByJobId(): ?string
+    {
+        return $this->claimedByJobId;
+    }
+
+    public function setClaimedByJobId(?string $claimedByJobId): void
+    {
+        $this->claimedByJobId = $claimedByJobId;
     }
 }

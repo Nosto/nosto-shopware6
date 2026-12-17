@@ -6,11 +6,11 @@ namespace Nosto\NostoIntegration\EventListener;
 
 use Nosto\NostoIntegration\Async\EventsWriter;
 use Nosto\NostoIntegration\Model\ConfigProvider;
-use Nosto\NostoIntegration\Model\Nosto\Account\Provider as AccountProvider;
 use Nosto\NostoIntegration\Model\Nosto\Entity\Helper\ProductHelper;
 use Shopware\Core\Content\Product\ProductDefinition;
 use Shopware\Core\Content\Product\ProductEvents;
 use Shopware\Core\Framework\Context;
+use Shopware\Core\Framework\DataAbstractionLayer\EntityWriteResult;
 use Shopware\Core\Framework\DataAbstractionLayer\Event\EntityDeleteEvent;
 use Shopware\Core\Framework\DataAbstractionLayer\Event\EntityWrittenEvent;
 use Shopware\Core\Framework\Uuid\Uuid;
@@ -25,7 +25,6 @@ class ProductWrittenDeletedEvent implements EventSubscriberInterface
         private readonly EventsWriter $eventsWriter,
         private readonly ProductHelper $productHelper,
         private readonly ConfigProvider $configProvider,
-        private readonly AccountProvider $accountProvider,
     ) {
     }
 
@@ -90,14 +89,26 @@ class ProductWrittenDeletedEvent implements EventSubscriberInterface
 
     public function onProductWritten(EntityWrittenEvent $event): void
     {
-        $ids = $this->includeParentIds(
-            $event->getIds(),
-            $event->getContext(),
-            $this->getWrittenProductParentIds($event),
-        );
-        $orderNumberMapping = $this->productHelper->loadOrderNumberMapping($ids, $event->getContext());
+        $context = $event->getContext();
+        $parentIds = $this->getWrittenProductCurrentParentIds($event);
 
-        $this->writeEvents($ids, $event->getEntityName(), $event->getContext(), $orderNumberMapping);
+        // A sync always rebuilds a variant's parent with all of its variants. Queuing the parent
+        // instead keeps one pending row per parent, which changes to sibling variants share.
+        $ids = array_values(array_unique(array_map(
+            static fn (string $id): string => $parentIds[$id] ?? $id,
+            $event->getIds(),
+        )));
+        // A variant moved to another parent leaves the old parent's payload, so that parent is rebuilt too.
+        // The moved variant is queued as well, so its old Nosto product is removed in an account whose sync
+        // excludes its new parent.
+        $ids = array_values(array_unique([
+            ...$ids,
+            ...$this->getWrittenProductPreviousParentIds($event),
+            ...$this->getMovedVariantIds($event),
+        ]));
+        $orderNumberMapping = $this->productHelper->loadOrderNumberMapping($ids, $context);
+
+        $this->writeEvents($ids, $event->getEntityName(), $context, $orderNumberMapping);
     }
 
     public function beforeDelete(EntityDeleteEvent $event): void
@@ -105,11 +116,9 @@ class ProductWrittenDeletedEvent implements EventSubscriberInterface
         $ids = $event->getIds(ProductDefinition::ENTITY_NAME);
 
         if (count($ids)) {
-            $ids = $this->includeParentIds(
-                $ids,
-                $event->getContext(),
-                $this->getDeletedProductParentIds($event),
-            );
+            // The deleted variant keeps its own row so its Nosto product can be removed, and its surviving
+            // parent is rebuilt so the variant leaves the parent's payload.
+            $ids = array_values(array_unique([...$ids, ...$this->getDeletedProductParentIds($event)]));
             $orderNumberMapping = $this->productHelper->loadOrderNumberMapping($ids, $event->getContext());
 
             $event->addSuccess(function () use ($ids, $event, $orderNumberMapping): void {
@@ -119,41 +128,70 @@ class ProductWrittenDeletedEvent implements EventSubscriberInterface
     }
 
     /**
-     * @param array<string> $ids
-     * @return array<string>
+     * @return array<string, string> variant id => current parent id
      */
-    private function includeParentIds(array $ids, Context $context, array $parentIds): array
+    private function getWrittenProductCurrentParentIds(EntityWrittenEvent $event): array
     {
-        if (!$this->isParentStockCalculationEnabledForAnyAccount($context)) {
-            return $ids;
+        $parentIds = [];
+        foreach ($event->getWriteResults() as $writeResult) {
+            // A parentId in the payload wins, including an explicit null that turns a variant into a
+            // standalone product. Otherwise the existence state holds the unchanged parent.
+            $payload = $writeResult->getPayload();
+            $parentId = array_key_exists('parentId', $payload)
+                ? $this->normalizeProductId($payload['parentId'])
+                : $this->getPreviousParentId($writeResult);
+
+            if ($parentId !== null) {
+                $parentIds[$writeResult->getPrimaryKey()] = $parentId;
+            }
         }
 
-        // Parent IDs come from Shopware's write state, avoiding an additional product lookup per event.
-        return array_values(array_unique([...$ids, ...$parentIds]));
+        return $parentIds;
     }
 
     /**
      * @return array<string>
      */
-    private function getWrittenProductParentIds(EntityWrittenEvent $event): array
+    private function getWrittenProductPreviousParentIds(EntityWrittenEvent $event): array
     {
         $parentIds = [];
         foreach ($event->getWriteResults() as $writeResult) {
-            $currentParentId = $this->normalizeProductId($writeResult->getProperty('parentId'));
-            if ($currentParentId !== null) {
-                $parentIds[] = $currentParentId;
-            }
-
-            // The existence state supplies the unchanged or previous parent without another query.
-            $previousParentId = $this->normalizeProductId(
-                $writeResult->getExistence()?->getState()['parent_id'] ?? null,
-            );
+            $previousParentId = $this->getPreviousParentId($writeResult);
             if ($previousParentId !== null) {
                 $parentIds[] = $previousParentId;
             }
         }
 
         return array_values(array_unique($parentIds));
+    }
+
+    /**
+     * @return array<string> ids of variants whose parent changed to another parent
+     */
+    private function getMovedVariantIds(EntityWrittenEvent $event): array
+    {
+        $variantIds = [];
+        foreach ($event->getWriteResults() as $writeResult) {
+            $payload = $writeResult->getPayload();
+            if (!array_key_exists('parentId', $payload)) {
+                continue;
+            }
+
+            $previousParentId = $this->getPreviousParentId($writeResult);
+            $parentId = $this->normalizeProductId($payload['parentId']);
+            // A variant that became standalone is already queued as itself.
+            if ($previousParentId !== null && $parentId !== null && $parentId !== $previousParentId) {
+                $variantIds[] = $writeResult->getPrimaryKey();
+            }
+        }
+
+        return $variantIds;
+    }
+
+    private function getPreviousParentId(EntityWriteResult $writeResult): ?string
+    {
+        // The existence state supplies the unchanged or previous parent without another query.
+        return $this->normalizeProductId($writeResult->getExistence()?->getState()['parent_id'] ?? null);
     }
 
     /**
@@ -187,20 +225,6 @@ class ProductWrittenDeletedEvent implements EventSubscriberInterface
         }
 
         return strlen($productId) === 16 ? Uuid::fromBytesToHex($productId) : null;
-    }
-
-    private function isParentStockCalculationEnabledForAnyAccount(Context $context): bool
-    {
-        foreach ($this->accountProvider->all($context) as $account) {
-            if ($this->configProvider->isEnabledCalculateParentStockFromVariants(
-                $account->getChannelId(),
-                $account->getLanguageId(),
-            )) {
-                return true;
-            }
-        }
-
-        return false;
     }
 
     private function writeEvents(array $ids, string $entityName, Context $context, array $orderNumberMapping): void

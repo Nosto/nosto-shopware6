@@ -210,6 +210,8 @@
             <argument type="service" id="Doctrine\DBAL\Connection"/>
         </service>
 
+        <service id="Nosto\NostoIntegration\Service\ChangelogClaimService"/>
+
         <service id="Nosto\NostoIntegration\Service\QueuedJobIdProvider">
             <argument key="$sendersLocator" type="service" id="messenger.senders_locator"/>
             <argument key="$parameterBag" type="service" id="parameter_bag"/>

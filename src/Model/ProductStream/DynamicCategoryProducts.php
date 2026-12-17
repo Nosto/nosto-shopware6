@@ -117,11 +117,16 @@ class DynamicCategoryProducts
      */
     private function queueProductSync(array $productIds, Context $context): void
     {
+        // A sync rebuilds a variant's parent with all of its variants, so the parent is queued instead,
+        // once, as product changes are.
+        $queuedParentIds = [];
         foreach (array_chunk($productIds, self::CHUNK_SIZE) as $chunk) {
-            $this->eventsWriter->writeProductEvents(
-                $this->productHelper->loadOrderNumberMapping($chunk, $context),
-                $context,
+            $mapping = array_diff_key(
+                $this->productHelper->loadParentOrderNumberMapping($chunk, $context),
+                $queuedParentIds,
             );
+            $queuedParentIds += $mapping;
+            $this->eventsWriter->writeProductEvents($mapping, $context);
         }
     }
 }
