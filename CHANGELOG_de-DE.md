@@ -1,3 +1,12 @@
+# 6.2.1
+* Neu: Optionale Einstellung im Admin-Bereich zum Hinzufügen von Nosto-Diagnose-Headern zu Kategorie- und Suchantworten.
+* Neu: Bei Änderungen an einer Kategorie mit dynamischer Produktgruppe oder deren Regeln werden nur die betroffenen Produkte synchronisiert.
+* Fix: Themes können nun die Storefront-Templates von Nosto überschreiben. Das Theme hat nun Vorrang vor Nosto. Themes, die einen Nosto-Block überschreiben, müssen daher parent() aufrufen (siehe README).
+* Fix: Produktlistings werden nur einmal verarbeitet und Kategorie-Impressionen erst nach Ermittlung der finalen Ergebnisse gesendet.
+* Fix: Vermeidung doppelter ausstehender Produktsynchronisierungen für Varianten desselben Hauptprodukts.
+* Fix: Korrektur der Produktsynchronisierung beim Verschieben von Kategorien und bei Änderungen des Zuweisungstyps.
+* Fix: Optimierung der Backend-Suche durch Reduzierung redundanter API-Aufrufe und Verbesserung der Antwortzeiten.
+
 # 6.2.0
 * Neu: Die Nosto-Suchantwort, die ausschließlich Facetten enthält, für 5 Minuten zwischenspeichern, um die Anzahl der API-Aufrufe auf gefilterten Kategorie- und Suchseiten zu reduzieren
 * Fix: Synchronisierungsaufträge, deren Nachrichten in Nicht-Doctrine-Warteschlangen wie RabbitMQ verloren gegangen sind, werden nun als fehlgeschlagen markiert, sodass neue Synchronisierungen wieder starten können
