@@ -4,7 +4,7 @@
         "Read more about it at https://getcomposer.org/doc/01-basic-usage.md#installing-dependencies",
         "This file is @generated automatically"
     ],
-    "content-hash": "738e9bbee03e914aefc983c534fddf55",
+    "content-hash": "4e198238bfe89b0198026d945cffc7f1",
     "packages": [
         {
             "name": "nosto/php-sdk",
