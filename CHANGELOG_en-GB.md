@@ -1,4 +1,4 @@
-# 5.3.1
+# 5.4.0
 * New: Optional admin setting to add Nosto diagnostics headers to category and search responses
 * New: Sync only the affected products when a dynamic product group category or its rules change
 * Fix: Themes can now override Nosto’s storefront templates. The theme now comes before Nosto, so themes that replace a Nosto block must call parent() (see the README)

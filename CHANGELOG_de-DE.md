@@ -1,4 +1,4 @@
-# 5.3.1
+# 5.4.0
 * Neu: Optionale Einstellung im Admin-Bereich zum Hinzufügen von Nosto-Diagnose-Headern zu Kategorie- und Suchantworten.
 * Neu: Bei Änderungen an einer Kategorie mit dynamischer Produktgruppe oder deren Regeln werden nur die betroffenen Produkte synchronisiert.
 * Fix: Themes können nun die Storefront-Templates von Nosto überschreiben. Das Theme hat nun Vorrang vor Nosto. Themes, die einen Nosto-Block überschreiben, müssen daher parent() aufrufen (siehe README).
