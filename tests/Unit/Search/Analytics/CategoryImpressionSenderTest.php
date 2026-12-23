@@ -4,10 +4,12 @@ declare(strict_types=1);
 
 namespace Nosto\NostoIntegration\Tests\Unit\Search\Analytics;
 
+use Nosto\NostoIntegration\Enums\CustomerDataMode;
 use Nosto\NostoIntegration\Enums\ProductIdentifierOptions;
 use Nosto\NostoIntegration\Model\ConfigProvider;
 use Nosto\NostoIntegration\Model\Nosto\Account;
 use Nosto\NostoIntegration\Search\Analytics\CategoryImpressionSender;
+use Nosto\NostoIntegration\Search\Analytics\DeferredAnalyticsDispatcher;
 use Nosto\NostoIntegration\Search\ListingDiagnostics;
 use Nosto\Operation\Category\AnalyticsCategoryTrackingGraphql;
 use PHPUnit\Framework\Attributes\DataProvider;
@@ -26,6 +28,9 @@ use Shopware\Core\System\SalesChannel\SalesChannelCollection;
 use Shopware\Core\System\SalesChannel\SalesChannelContext;
 use Shopware\Core\System\SalesChannel\SalesChannelEntity;
 use Symfony\Component\HttpFoundation\Request;
+use Symfony\Component\HttpFoundation\Response;
+use Symfony\Component\HttpKernel\Event\TerminateEvent;
+use Symfony\Component\HttpKernel\HttpKernelInterface;
 
 final class CategoryImpressionSenderTest extends TestCase
 {
@@ -111,6 +116,7 @@ final class CategoryImpressionSenderTest extends TestCase
         $configProvider->method('getAccountId')->willReturn('account-id');
         $configProvider->method('getAppToken')->willReturn('app-token');
         $configProvider->method('getProductIdentifier')->willReturn($productIdentifier);
+        $configProvider->method('getCustomerDataMode')->willReturn(CustomerDataMode::RELY_ON_COOKIE);
 
         $accountProvider = $this->createMock(Account\Provider::class);
         $accountProvider->method('get')->willReturn($this->createMock(Account::class));
@@ -123,14 +129,22 @@ final class CategoryImpressionSenderTest extends TestCase
             ->method('impression')
             ->with(self::anything(), $expectedIds, 3, self::anything());
 
-        $sender = new class($configProvider, $logger, $accountProvider, $tracker) extends CategoryImpressionSender {
+        $deferredAnalyticsDispatcher = new DeferredAnalyticsDispatcher($logger);
+        $sender = new class(
+            $configProvider,
+            $logger,
+            $accountProvider,
+            $deferredAnalyticsDispatcher,
+            $tracker,
+        ) extends CategoryImpressionSender {
             public function __construct(
                 ConfigProvider $configProvider,
                 LoggerInterface $logger,
                 Account\Provider $accountProvider,
+                DeferredAnalyticsDispatcher $deferredAnalyticsDispatcher,
                 private readonly AnalyticsCategoryTrackingGraphql $tracker,
             ) {
-                parent::__construct($configProvider, $logger, $accountProvider);
+                parent::__construct($configProvider, $logger, $accountProvider, $deferredAnalyticsDispatcher);
             }
 
             protected function createTracker(
@@ -152,6 +166,8 @@ final class CategoryImpressionSenderTest extends TestCase
 
         $request = Request::create('/category');
         $request->cookies->set('2c_cId', 'session-id');
+        $request->cookies->set('nosto-integration-allowed', '1');
+        $request->cookies->set('nosto-track', '1');
         ListingDiagnostics::initialize($request, $configProvider, $context);
 
         $category = new CategoryEntity();
@@ -160,7 +176,12 @@ final class CategoryImpressionSenderTest extends TestCase
 
         $sender->send($context, [$this->createProduct('p2'), $this->createProduct('p1')], $category, 3, $request);
 
-        self::assertArrayHasKey('analytics', ListingDiagnostics::requestTimings($request));
+        self::assertTrue($request->attributes->has('nostoDeferredAnalytics'));
+        $deferredAnalyticsDispatcher->onTerminate(new TerminateEvent(
+            $this->createMock(HttpKernelInterface::class),
+            $request,
+            new Response(),
+        ));
     }
 
     private function createProduct(string $id): ProductEntity
@@ -178,11 +199,17 @@ final class CategoryImpressionSenderTest extends TestCase
         $configProvider->method('getAccountId')->willReturn('account-id');
         $configProvider->method('getAppToken')->willReturn($appToken);
         $configProvider->method('getProductIdentifier')->willReturn(ProductIdentifierOptions::PRODUCT_ID);
+        $configProvider->method('getCustomerDataMode')->willReturn(CustomerDataMode::RELY_ON_COOKIE);
 
         $accountProvider = $this->createMock(Account\Provider::class);
         $accountProvider->method('get')->willReturn($account);
 
-        $sender = new CategoryImpressionSender($configProvider, $logger, $accountProvider);
+        $sender = new CategoryImpressionSender(
+            $configProvider,
+            $logger,
+            $accountProvider,
+            new DeferredAnalyticsDispatcher($logger),
+        );
 
         $context = $this->createMock(SalesChannelContext::class);
         $context->method('getContext')->willReturn(Context::createDefaultContext());
@@ -191,6 +218,8 @@ final class CategoryImpressionSenderTest extends TestCase
 
         $request = Request::create('/category');
         $request->cookies->set('2c_cId', 'session-id');
+        $request->cookies->set('nosto-integration-allowed', '1');
+        $request->cookies->set('nosto-track', '1');
 
         $category = new CategoryEntity();
         $category->setSeoUrls(new SeoUrlCollection());

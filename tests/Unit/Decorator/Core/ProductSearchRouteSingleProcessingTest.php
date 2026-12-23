@@ -5,8 +5,10 @@ declare(strict_types=1);
 namespace Nosto\NostoIntegration\Tests\Unit\Decorator\Core;
 
 use Nosto\NostoIntegration\Decorator\Core\Content\Product\SalesChannel\Search\ProductSearchRoute;
+use Nosto\NostoIntegration\Enums\CustomerDataMode;
 use Nosto\NostoIntegration\Model\ConfigProvider;
 use Nosto\NostoIntegration\Model\Nosto\Account;
+use Nosto\NostoIntegration\Search\Analytics\DeferredAnalyticsDispatcher;
 use Nosto\NostoIntegration\Search\ProductIdentifierResolver;
 use Nosto\NostoIntegration\Search\Request\Handler\SortHandlers\RecommendationSortingHandler;
 use Nosto\NostoIntegration\Search\Request\Handler\SortingHandlerService;
@@ -327,6 +329,9 @@ final class ProductSearchRouteSingleProcessingTest extends TestCase
             'p' => 2,
             'order' => $order,
         ], static fn (mixed $value): bool => $value !== null));
+        $request->cookies->set('nosto-integration-allowed', '1');
+        $request->cookies->set('nosto-track', '1');
+        $request->cookies->set('2c_cId', 'visitor-id');
         $response = $route->load($request, $this->createContext($nostoHandles), new Criteria());
 
         self::assertSame(1, $processor->prepareCalls, 'prepare() must run once');
@@ -374,6 +379,7 @@ final class ProductSearchRouteSingleProcessingTest extends TestCase
 
         $configProvider = $this->createMock(ConfigProvider::class);
         $configProvider->method('isEnabledFallbackMechanism')->willReturn(true);
+        $configProvider->method('getCustomerDataMode')->willReturn(CustomerDataMode::RELY_ON_COOKIE);
         // No app token: the search impression is skipped and logged, so no Nosto API call is made.
         $configProvider->method('getAppToken')->willReturn('');
 
@@ -396,6 +402,7 @@ final class ProductSearchRouteSingleProcessingTest extends TestCase
             $sortingHandlerService,
             $this->createMock(Account\Provider::class),
             $this->createMock(ProductIdentifierResolver::class),
+            new DeferredAnalyticsDispatcher($logger),
         );
     }
 
