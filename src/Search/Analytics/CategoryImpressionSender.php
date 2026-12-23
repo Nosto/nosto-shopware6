@@ -9,7 +9,6 @@ use Nosto\Model\Analytics\AnalyticsCategoryMetadata;
 use Nosto\NostoIntegration\Enums\ProductIdentifierOptions;
 use Nosto\NostoIntegration\Model\ConfigProvider;
 use Nosto\NostoIntegration\Model\Nosto\Account;
-use Nosto\NostoIntegration\Search\ListingDiagnostics;
 use Nosto\NostoIntegration\Utils\SearchHelper;
 use Nosto\Operation\Category\AnalyticsCategoryTrackingGraphql;
 use Psr\Log\LoggerInterface;
@@ -24,6 +23,7 @@ class CategoryImpressionSender
         private readonly ConfigProvider $configProvider,
         private readonly LoggerInterface $logger,
         private readonly Account\Provider $accountProvider,
+        private readonly DeferredAnalyticsDispatcher $deferredAnalyticsDispatcher,
     ) {
     }
 
@@ -38,6 +38,10 @@ class CategoryImpressionSender
         Request $request,
     ): void {
         try {
+            if (!ImpressionTrackingEligibility::allows($this->configProvider, $context, $request)) {
+                return;
+            }
+
             $merchantId = $this->configProvider->getAccountId(
                 $context->getSalesChannelId(),
                 $context->getLanguageId(),
@@ -107,14 +111,14 @@ class CategoryImpressionSender
                 $category->getId() ?? null,
             );
 
-            ListingDiagnostics::measure(
-                $request,
-                'analytics',
-                fn () => $tracker->impression(
+            $abTests = SearchHelper::getABTestsFromCookie($request);
+            $this->deferredAnalyticsDispatcher->defer(
+                'Unable to send category impression analytics due to:',
+                static fn () => $tracker->impression(
                     $metadata,
                     $productIds,
                     $page,
-                    SearchHelper::getABTestsFromCookie($request),
+                    $abTests,
                 ),
             );
         } catch (\Throwable $e) {
