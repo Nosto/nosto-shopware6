@@ -9,6 +9,8 @@ use Nosto\Model\Analytics\AnalyticsSearchMetadataForGraphql;
 use Nosto\NostoIntegration\Enums\ProductIdentifierOptions;
 use Nosto\NostoIntegration\Model\ConfigProvider;
 use Nosto\NostoIntegration\Model\Nosto\Account;
+use Nosto\NostoIntegration\Search\Analytics\DeferredAnalyticsDispatcher;
+use Nosto\NostoIntegration\Search\Analytics\ImpressionTrackingEligibility;
 use Nosto\NostoIntegration\Search\ListingDiagnostics;
 use Nosto\NostoIntegration\Search\ProductIdentifierResolver;
 use Nosto\NostoIntegration\Search\Request\Handler\SortHandlers\RecommendationSortingHandler;
@@ -49,6 +51,7 @@ class ProductSearchRoute extends AbstractProductSearchRoute
         private readonly SortingHandlerService $sortingHandlerService,
         private readonly Account\Provider $accountProvider,
         private readonly ProductIdentifierResolver $productIdentifierResolver,
+        private readonly DeferredAnalyticsDispatcher $deferredAnalyticsDispatcher,
     ) {
     }
 
@@ -179,6 +182,10 @@ class ProductSearchRoute extends AbstractProductSearchRoute
         Request $request,
     ): void {
         try {
+            if (!ImpressionTrackingEligibility::allows($this->configProvider, $context, $request)) {
+                return;
+            }
+
             if ($context->getContext()->getExtension('nostoRedirect')) {
                 return;
             }
@@ -254,14 +261,15 @@ class ProductSearchRoute extends AbstractProductSearchRoute
                     'nosto_search_type_reason' => $searchTypeReason,
                 ],
             ));
-            ListingDiagnostics::measure(
+            $abTests = SearchHelper::getABTestsFromCookie($request);
+            $this->deferredAnalyticsDispatcher->defer(
                 $request,
-                'analytics',
-                fn () => $tracker->impression(
+                'Unable to send search impression analytics due to:',
+                static fn () => $tracker->impression(
                     $metadata,
                     $productIds,
                     $page,
-                    SearchHelper::getABTestsFromCookie($request),
+                    $abTests,
                 ),
             );
         } catch (\Throwable $e) {

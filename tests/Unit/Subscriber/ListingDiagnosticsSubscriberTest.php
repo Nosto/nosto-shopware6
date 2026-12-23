@@ -7,6 +7,7 @@ namespace Nosto\NostoIntegration\Tests\Unit\Subscriber;
 use Nosto\NostoIntegration\Decorator\Core\Content\Product\SalesChannel\Search\ProductSearchRoute;
 use Nosto\NostoIntegration\Model\ConfigProvider;
 use Nosto\NostoIntegration\Model\Nosto\Account;
+use Nosto\NostoIntegration\Search\Analytics\DeferredAnalyticsDispatcher;
 use Nosto\NostoIntegration\Search\ListingDiagnostics;
 use Nosto\NostoIntegration\Search\ProductIdentifierResolver;
 use Nosto\NostoIntegration\Search\Request\Handler\SortingHandlerService;
@@ -203,6 +204,7 @@ final class ListingDiagnosticsSubscriberTest extends TestCase
             $this->createMock(SortingHandlerService::class),
             $this->createMock(Account\Provider::class),
             $this->createMock(ProductIdentifierResolver::class),
+            new DeferredAnalyticsDispatcher(new NullLogger()),
         );
         $routeResponse = $route->load($request, $salesChannelContext, new Criteria());
 
