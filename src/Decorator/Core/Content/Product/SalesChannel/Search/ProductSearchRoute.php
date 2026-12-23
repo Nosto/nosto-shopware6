@@ -263,7 +263,6 @@ class ProductSearchRoute extends AbstractProductSearchRoute
             ));
             $abTests = SearchHelper::getABTestsFromCookie($request);
             $this->deferredAnalyticsDispatcher->defer(
-                $request,
                 'Unable to send search impression analytics due to:',
                 static fn () => $tracker->impression(
                     $metadata,

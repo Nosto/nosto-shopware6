@@ -7,7 +7,6 @@ namespace Nosto\NostoIntegration\Search\Analytics;
 use Closure;
 use Psr\Log\LoggerInterface;
 use Symfony\Component\EventDispatcher\EventSubscriberInterface;
-use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpKernel\Event\TerminateEvent;
 use Symfony\Component\HttpKernel\KernelEvents;
 
@@ -16,7 +15,10 @@ use Symfony\Component\HttpKernel\KernelEvents;
  */
 final class DeferredAnalyticsDispatcher implements EventSubscriberInterface
 {
-    private const REQUEST_ATTRIBUTE = 'nostoDeferredAnalytics';
+    /**
+     * @var list<array{errorMessage: string, callback: Closure(): void}>
+     */
+    private array $callbacks = [];
 
     public function __construct(
         private readonly LoggerInterface $logger,
@@ -36,23 +38,18 @@ final class DeferredAnalyticsDispatcher implements EventSubscriberInterface
     /**
      * @param Closure(): void $callback
      */
-    public function defer(Request $request, string $errorMessage, Closure $callback): void
+    public function defer(string $errorMessage, Closure $callback): void
     {
-        /** @var list<array{errorMessage: string, callback: Closure(): void}> $callbacks */
-        $callbacks = $request->attributes->get(self::REQUEST_ATTRIBUTE, []);
-        $callbacks[] = [
+        $this->callbacks[] = [
             'errorMessage' => $errorMessage,
             'callback' => $callback,
         ];
-        $request->attributes->set(self::REQUEST_ATTRIBUTE, $callbacks);
     }
 
     public function onTerminate(TerminateEvent $event): void
     {
-        $request = $event->getRequest();
-        /** @var list<array{errorMessage: string, callback: Closure(): void}> $callbacks */
-        $callbacks = $request->attributes->get(self::REQUEST_ATTRIBUTE, []);
-        $request->attributes->remove(self::REQUEST_ATTRIBUTE);
+        $callbacks = $this->callbacks;
+        $this->callbacks = [];
 
         foreach ($callbacks as $deferred) {
             try {

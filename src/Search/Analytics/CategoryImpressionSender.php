@@ -113,7 +113,6 @@ class CategoryImpressionSender
 
             $abTests = SearchHelper::getABTestsFromCookie($request);
             $this->deferredAnalyticsDispatcher->defer(
-                $request,
                 'Unable to send category impression analytics due to:',
                 static fn () => $tracker->impression(
                     $metadata,

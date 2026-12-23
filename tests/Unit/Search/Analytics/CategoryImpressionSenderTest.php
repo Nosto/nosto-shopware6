@@ -176,10 +176,9 @@ final class CategoryImpressionSenderTest extends TestCase
 
         $sender->send($context, [$this->createProduct('p2'), $this->createProduct('p1')], $category, 3, $request);
 
-        self::assertTrue($request->attributes->has('nostoDeferredAnalytics'));
         $deferredAnalyticsDispatcher->onTerminate(new TerminateEvent(
             $this->createMock(HttpKernelInterface::class),
-            $request,
+            Request::create('/original-request'),
             new Response(),
         ));
     }
